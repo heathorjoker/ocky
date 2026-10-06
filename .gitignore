@@ -1,0 +1,9 @@
+# build output
+/ocky
+/bin/
+
+# data files from later bricks
+*.db
+*.log
+
+.DS_Store

@@ -1,0 +1,96 @@
+// Command ocky starts an interactive shell for the ocky database.
+//
+// Commands:
+//
+//	set <key> <value>   store a value (value may contain spaces)
+//	get <key>           print a value
+//	del <key>           delete a key
+//	count               number of keys stored
+//	help                show commands
+//	exit                quit
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/ocnow/ockyDatbase/store"
+)
+
+const helpText = `commands:
+  set <key> <value>   store a value
+  get <key>           print a value
+  del <key>           delete a key
+  count               number of keys stored
+  help                show this help
+  exit                quit`
+
+func main() {
+	db := store.New()
+	in := bufio.NewScanner(os.Stdin)
+
+	fmt.Println("ocky — type 'help' for commands")
+	for {
+		fmt.Print("ocky> ")
+		if !in.Scan() {
+			fmt.Println()
+			return // EOF (Ctrl-D)
+		}
+		if quit := run(db, in.Text()); quit {
+			return
+		}
+	}
+}
+
+// run executes one line of input and reports whether the shell should exit.
+func run(db *store.Store, line string) bool {
+	// SplitN with 3 keeps everything after the key together,
+	// so `set greeting hello world` stores "hello world".
+	parts := strings.SplitN(strings.TrimSpace(line), " ", 3)
+	cmd := strings.ToLower(parts[0])
+
+	switch cmd {
+	case "":
+		// empty line, do nothing
+	case "set":
+		if len(parts) < 3 {
+			fmt.Println("usage: set <key> <value>")
+			return false
+		}
+		db.Set(parts[1], parts[2])
+		fmt.Println("OK")
+	case "get":
+		if len(parts) != 2 {
+			fmt.Println("usage: get <key>")
+			return false
+		}
+		v, err := db.Get(parts[1])
+		if errors.Is(err, store.ErrNotFound) {
+			fmt.Println("(nil)")
+			return false
+		}
+		fmt.Println(v)
+	case "del":
+		if len(parts) != 2 {
+			fmt.Println("usage: del <key>")
+			return false
+		}
+		if err := db.Delete(parts[1]); err != nil {
+			fmt.Println("(nil)")
+			return false
+		}
+		fmt.Println("OK")
+	case "count":
+		fmt.Println(db.Len())
+	case "help":
+		fmt.Println(helpText)
+	case "exit", "quit":
+		return true
+	default:
+		fmt.Printf("unknown command %q — type 'help'\n", cmd)
+	}
+	return false
+}
