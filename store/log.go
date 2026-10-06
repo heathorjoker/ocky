@@ -1,8 +1,32 @@
 package store
 
 import (
+	"bufio"
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
 	"os"
+)
+
+// Size limits. Lengths are stored in 4 bytes, so anything over 4 GB would
+// silently wrap around; we refuse far earlier than that. On read, a length
+// above these limits can only mean the file is damaged.
+const (
+	maxKeySize   = 64 << 10 // 64 KiB
+	maxValueSize = 64 << 20 // 64 MiB
+)
+
+var (
+	ErrKeyTooLarge   = errors.New("key too large")
+	ErrValueTooLarge = errors.New("value too large")
+
+	// errTornRecord means the file ends in the middle of a record,
+	// typically because the program crashed while writing it.
+	errTornRecord = errors.New("torn record at end of log")
+
+	// errCorrupt means a record header contains impossible values.
+	errCorrupt = errors.New("corrupt record")
 )
 
 // op says what a log record does.
@@ -51,8 +75,22 @@ func openLog(path string) (*appendLog, error) {
 	return &appendLog{f: f}, nil
 }
 
+// checkSize rejects keys and values that are too big to store.
+func checkSize(key, value string) error {
+	if len(key) > maxKeySize {
+		return ErrKeyTooLarge
+	}
+	if len(value) > maxValueSize {
+		return ErrValueTooLarge
+	}
+	return nil
+}
+
 // append writes one record to the end of the log and forces it to disk.
 func (l *appendLog) append(o op, key, value string) error {
+	if err := checkSize(key, value); err != nil {
+		return err
+	}
 	if _, err := l.f.Write(encodeRecord(o, key, value)); err != nil {
 		return err
 	}
@@ -65,4 +103,82 @@ func (l *appendLog) append(o op, key, value string) error {
 // close closes the log file.
 func (l *appendLog) close() error {
 	return l.f.Close()
+}
+
+// decodeRecord reads exactly one record from r.
+//
+// It returns io.EOF only when r is empty, i.e. the previous record
+// ended exactly at the end of the file. Running out of bytes partway
+// through a record returns errTornRecord.
+func decodeRecord(r io.Reader) (o op, key, value string, err error) {
+	// io.ReadFull keeps reading until the buffer is full. A plain Read
+	// may legally return fewer bytes than asked for.
+	var hdr [headerSize]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		if err == io.ErrUnexpectedEOF {
+			return 0, "", "", errTornRecord // got some header bytes, not all
+		}
+		return 0, "", "", err // io.EOF: clean end, or a real read error
+	}
+
+	o = op(hdr[0])
+	keyLen := binary.BigEndian.Uint32(hdr[1:5])
+	valLen := binary.BigEndian.Uint32(hdr[5:9])
+
+	if o != opSet && o != opDelete {
+		return 0, "", "", fmt.Errorf("%w: unknown op %d", errCorrupt, o)
+	}
+	if keyLen > maxKeySize || valLen > maxValueSize {
+		return 0, "", "", fmt.Errorf("%w: lengths %d/%d over limit", errCorrupt, keyLen, valLen)
+	}
+
+	body := make([]byte, keyLen+valLen)
+	if _, err := io.ReadFull(r, body); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return 0, "", "", errTornRecord // header was there, body was cut off
+		}
+		return 0, "", "", err
+	}
+	return o, string(body[:keyLen]), string(body[keyLen:]), nil
+}
+
+// replay reads the log at path from start to end and rebuilds the
+// key-value map it describes. A missing file means an empty database.
+//
+// On error, replay still returns everything it rebuilt before the bad
+// record, so a caller can decide whether to keep it.
+func replay(path string) (map[string]string, error) {
+	data := make(map[string]string)
+
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return data, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	// bufio reads the file in 4 KB chunks, so each small ReadFull is
+	// served from memory instead of costing a system call.
+	r := bufio.NewReader(f)
+
+	var offset int64 // where the current record starts, for error messages
+	for {
+		o, key, value, err := decodeRecord(r)
+		if err == io.EOF {
+			return data, nil
+		}
+		if err != nil {
+			return data, fmt.Errorf("replay %s at byte %d: %w", path, offset, err)
+		}
+
+		switch o {
+		case opSet:
+			data[key] = value
+		case opDelete:
+			delete(data, key)
+		}
+		offset += int64(headerSize + len(key) + len(value))
+	}
 }

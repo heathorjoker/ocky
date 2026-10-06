@@ -2,9 +2,12 @@ package store
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +48,123 @@ func TestAppendLog(t *testing.T) {
 			encodeRecord(opDelete, "city", "")...)...)
 	if !bytes.Equal(data, want) {
 		t.Fatalf("file contents do not match the three appended records")
+	}
+}
+
+// writeLog appends the given records to a fresh log file and returns its path.
+func writeLog(t *testing.T, records ...[3]string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ocky.db")
+	l, err := openLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.close()
+	for _, r := range records {
+		o := opSet
+		if r[0] == "del" {
+			o = opDelete
+		}
+		if err := l.append(o, r[1], r[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func TestReplay(t *testing.T) {
+	path := writeLog(t,
+		[3]string{"set", "name", "alice"},
+		[3]string{"set", "city", "paris"},
+		[3]string{"set", "name", "bob"}, // overwrite
+		[3]string{"del", "city", ""},    // delete
+		[3]string{"set", "note", "hello\nworld with spaces"},
+	)
+
+	data, err := replay(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"name": "bob", "note": "hello\nworld with spaces"}
+	if len(data) != len(want) {
+		t.Fatalf("replay = %v, want %v", data, want)
+	}
+	for k, v := range want {
+		if data[k] != v {
+			t.Fatalf("replay[%q] = %q, want %q", k, data[k], v)
+		}
+	}
+}
+
+func TestReplayMissingFile(t *testing.T) {
+	data, err := replay(filepath.Join(t.TempDir(), "does-not-exist.db"))
+	if err != nil {
+		t.Fatalf("missing file: unexpected error %v", err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("missing file: got %v, want empty map", data)
+	}
+}
+
+// TestReplayTorn simulates a crash mid-write by chopping bytes off the
+// end of the file, both inside the header and inside the body.
+func TestReplayTorn(t *testing.T) {
+	for _, chop := range []int{1, 5, 14} { // 1,5 cut the body; 14 cuts into the header
+		path := writeLog(t,
+			[3]string{"set", "name", "alice"},
+			[3]string{"set", "city", "paris"},
+		)
+		info, _ := os.Stat(path)
+		os.Truncate(path, info.Size()-int64(chop))
+
+		data, err := replay(path)
+		if !errors.Is(err, errTornRecord) {
+			t.Fatalf("chop %d: err = %v, want errTornRecord", chop, err)
+		}
+		// Everything before the torn record must still be there.
+		if data["name"] != "alice" || len(data) != 1 {
+			t.Fatalf("chop %d: data = %v, want only name=alice", chop, data)
+		}
+	}
+}
+
+func TestReplayUnknownOp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ocky.db")
+	rec := encodeRecord(opSet, "k", "v")
+	rec[0] = 7 // no such op
+	os.WriteFile(path, rec, 0o644)
+
+	if _, err := replay(path); !errors.Is(err, errCorrupt) {
+		t.Fatalf("err = %v, want errCorrupt", err)
+	}
+}
+
+// TestReplayHugeLength checks that a damaged length field is rejected
+// instead of making us allocate gigabytes of memory.
+func TestReplayHugeLength(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ocky.db")
+	rec := encodeRecord(opSet, "k", "v")
+	binary.BigEndian.PutUint32(rec[5:9], 0xFFFFFFFF) // value length = 4 GB
+	os.WriteFile(path, rec, 0o644)
+
+	if _, err := replay(path); !errors.Is(err, errCorrupt) {
+		t.Fatalf("err = %v, want errCorrupt", err)
+	}
+}
+
+func TestAppendTooLarge(t *testing.T) {
+	l, err := openLog(filepath.Join(t.TempDir(), "ocky.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.close()
+
+	bigKey := strings.Repeat("k", maxKeySize+1)
+	if err := l.append(opSet, bigKey, "v"); !errors.Is(err, ErrKeyTooLarge) {
+		t.Fatalf("big key: err = %v, want ErrKeyTooLarge", err)
+	}
+	bigValue := strings.Repeat("v", maxValueSize+1)
+	if err := l.append(opSet, "k", bigValue); !errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("big value: err = %v, want ErrValueTooLarge", err)
 	}
 }
