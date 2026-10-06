@@ -1,5 +1,9 @@
 // Command ocky starts an interactive shell for the ocky database.
 //
+// Usage:
+//
+//	ocky [-db path]     open (or create) the database file, default ocky.db
+//
 // Commands:
 //
 //	set <key> <value>   store a value (value may contain spaces)
@@ -13,6 +17,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -29,10 +34,19 @@ const helpText = `commands:
   exit                quit`
 
 func main() {
-	db := store.New()
+	path := flag.String("db", "ocky.db", "path to the database file")
+	flag.Parse()
+
+	db, err := store.Open(*path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ocky:", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
 	in := bufio.NewScanner(os.Stdin)
 
-	fmt.Println("ocky — type 'help' for commands")
+	fmt.Printf("ocky — %s, %d keys loaded — type 'help' for commands\n", *path, db.Len())
 	for {
 		fmt.Print("ocky> ")
 		if !in.Scan() {
@@ -60,7 +74,10 @@ func run(db *store.Store, line string) bool {
 			fmt.Println("usage: set <key> <value>")
 			return false
 		}
-		db.Set(parts[1], parts[2])
+		if err := db.Set(parts[1], parts[2]); err != nil {
+			fmt.Println("error:", err)
+			return false
+		}
 		fmt.Println("OK")
 	case "get":
 		if len(parts) != 2 {
@@ -79,7 +96,11 @@ func run(db *store.Store, line string) bool {
 			return false
 		}
 		if err := db.Delete(parts[1]); err != nil {
-			fmt.Println("(nil)")
+			if errors.Is(err, store.ErrNotFound) {
+				fmt.Println("(nil)")
+			} else {
+				fmt.Println("error:", err)
+			}
 			return false
 		}
 		fmt.Println("OK")
