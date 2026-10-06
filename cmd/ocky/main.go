@@ -10,6 +10,7 @@
 //	get <key>           print a value
 //	del <key>           delete a key
 //	count               number of keys stored
+//	keys                list all keys, sorted
 //	help                show commands
 //	exit                quit
 package main
@@ -30,6 +31,7 @@ const helpText = `commands:
   get <key>           print a value
   del <key>           delete a key
   count               number of keys stored
+  keys                list all keys, sorted
   help                show this help
   exit                quit`
 
@@ -106,6 +108,14 @@ func run(db *store.Store, line string) bool {
 		fmt.Println("OK")
 	case "count":
 		fmt.Println(db.Len())
+	case "keys":
+		keys := db.Keys()
+		if len(keys) == 0 {
+			fmt.Println("(empty)")
+		}
+		for _, k := range keys {
+			fmt.Println(k)
+		}
 	case "help":
 		fmt.Println(helpText)
 	case "exit", "quit":

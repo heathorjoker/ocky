@@ -7,6 +7,7 @@ package store
 
 import (
 	"errors"
+	"sort"
 	"sync"
 )
 
@@ -104,4 +105,21 @@ func (s *Store) Len() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.data)
+}
+
+// Keys returns all keys in sorted order.
+//
+// It returns a copy: handing out the map itself would let callers read
+// it without holding the lock.
+func (s *Store) Keys() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	keys := make([]string, 0, len(s.data))
+	for k := range s.data {
+		keys = append(keys, k)
+	}
+	// Go deliberately randomizes map iteration order, so sort for
+	// stable, readable output.
+	sort.Strings(keys)
+	return keys
 }

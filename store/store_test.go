@@ -127,3 +127,16 @@ func TestSetTooLargeLeavesMapUntouched(t *testing.T) {
 		t.Fatalf("Get after failed Set: err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestKeys(t *testing.T) {
+	s := New()
+	s.Set("b", "2")
+	s.Set("a", "1")
+	s.Set("c", "3")
+	s.Delete("b")
+
+	got := s.Keys()
+	if len(got) != 2 || got[0] != "a" || got[1] != "c" {
+		t.Fatalf("Keys = %v, want [a c]", got)
+	}
+}
