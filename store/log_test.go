@@ -85,7 +85,7 @@ func TestReplay(t *testing.T) {
 		[3]string{"set", "note", "hello\nworld with spaces"},
 	)
 
-	data, err := replay(path)
+	data, _, err := replay(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestReplay(t *testing.T) {
 }
 
 func TestReplayMissingFile(t *testing.T) {
-	data, err := replay(filepath.Join(t.TempDir(), "does-not-exist.db"))
+	data, _, err := replay(filepath.Join(t.TempDir(), "does-not-exist.db"))
 	if err != nil {
 		t.Fatalf("missing file: unexpected error %v", err)
 	}
@@ -121,7 +121,7 @@ func TestReplayTorn(t *testing.T) {
 		info, _ := os.Stat(path)
 		os.Truncate(path, info.Size()-int64(chop))
 
-		data, err := replay(path)
+		data, _, err := replay(path)
 		if !errors.Is(err, errTornRecord) {
 			t.Fatalf("chop %d: err = %v, want errTornRecord", chop, err)
 		}
@@ -141,8 +141,8 @@ func TestReplayUnknownOp(t *testing.T) {
 	binary.BigEndian.PutUint32(rec[0:4], crc32.Checksum(rec[4:], crcTable))
 	os.WriteFile(path, withHeader(rec), 0o644)
 
-	if _, err := replay(path); !errors.Is(err, errCorrupt) {
-		t.Fatalf("err = %v, want errCorrupt", err)
+	if _, _, err := replay(path); !errors.Is(err, errUnknownOp) {
+		t.Fatalf("err = %v, want errUnknownOp", err)
 	}
 }
 
@@ -154,7 +154,7 @@ func TestReplayHugeLength(t *testing.T) {
 	binary.BigEndian.PutUint32(rec[9:13], 0xFFFFFFFF) // value length = 4 GB
 	os.WriteFile(path, withHeader(rec), 0o644)
 
-	if _, err := replay(path); !errors.Is(err, errCorrupt) {
+	if _, _, err := replay(path); !errors.Is(err, errCorrupt) {
 		t.Fatalf("err = %v, want errCorrupt", err)
 	}
 }
@@ -198,7 +198,7 @@ func TestReplayChecksum(t *testing.T) {
 		rec[c.pos] = c.b
 		os.WriteFile(path, withHeader(rec), 0o644)
 
-		if _, err := replay(path); !errors.Is(err, errChecksum) {
+		if _, _, err := replay(path); !errors.Is(err, errChecksum) {
 			t.Errorf("%s changed: err = %v, want errChecksum", c.name, err)
 		}
 	}
@@ -250,7 +250,7 @@ func TestReplayFileHeader(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "ocky.db")
 		os.WriteFile(path, c.content, 0o644)
 
-		data, err := replay(path)
+		data, _, err := replay(path)
 		if c.wantErr == nil {
 			if err != nil || len(data) != 0 {
 				t.Errorf("%s: got %v, %v; want empty map, no error", c.name, data, err)

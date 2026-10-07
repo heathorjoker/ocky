@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -138,5 +139,122 @@ func TestKeys(t *testing.T) {
 	got := s.Keys()
 	if len(got) != 2 || got[0] != "a" || got[1] != "c" {
 		t.Fatalf("Keys = %v, want [a c]", got)
+	}
+}
+
+// setupDB writes name=alice then city=paris through a Store and returns
+// the file path. Each record is 22 bytes after the 8-byte file header:
+// name=alice occupies bytes 8-29, city=paris bytes 30-51.
+func setupDB(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ocky.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Set("name", "alice")
+	s.Set("city", "paris")
+	s.Close()
+	return path
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// TestOpenRecoversTornTail simulates a crash in the middle of writing the
+// last record: Open must cut it off, keep the rest, and stay writable.
+func TestOpenRecoversTornTail(t *testing.T) {
+	path := setupDB(t)
+	os.Truncate(path, fileSize(t, path)-5) // lose the last 5 bytes of city=paris
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	r := s.Recovery()
+	if r == nil || r.TruncatedAt != 30 || r.DroppedBytes != 17 || !errors.Is(r.Reason, errTornRecord) {
+		t.Fatalf("Recovery = %+v, want truncated at 30, 17 bytes dropped, torn", r)
+	}
+	if got := fileSize(t, path); got != 30 {
+		t.Fatalf("file size after recovery = %d, want 30", got)
+	}
+	if v, _ := s.Get("name"); v != "alice" || s.Len() != 1 {
+		t.Fatalf("after recovery: name=%q len=%d, want alice and 1 key", v, s.Len())
+	}
+
+	// New writes go right after the last good record, and the next
+	// open is clean.
+	s.Set("city", "rome")
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Recovery() != nil {
+		t.Fatalf("second Open reported recovery %+v, want nil", s.Recovery())
+	}
+	if v, _ := s.Get("city"); v != "rome" {
+		t.Fatalf("city = %q, want rome", v)
+	}
+}
+
+// TestOpenRecoversBadLastRecord damages the last record without
+// shortening the file: same treatment as a torn write.
+func TestOpenRecoversBadLastRecord(t *testing.T) {
+	path := setupDB(t)
+	data, _ := os.ReadFile(path)
+	data[len(data)-1] = 'X' // paris -> pariX
+	os.WriteFile(path, data, 0o644)
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	if r := s.Recovery(); r == nil || !errors.Is(r.Reason, errChecksum) || r.TruncatedAt != 30 {
+		t.Fatalf("Recovery = %+v, want checksum mismatch truncated at 30", r)
+	}
+}
+
+// TestOpenRefusesMidFileCorruption damages the first record while a good
+// record follows it: Open must refuse and leave the file untouched.
+func TestOpenRefusesMidFileCorruption(t *testing.T) {
+	path := setupDB(t)
+	data, _ := os.ReadFile(path)
+	data[25] = 'A' // alice -> Alice, inside the first record
+	os.WriteFile(path, data, 0o644)
+
+	_, err := Open(path)
+	if !errors.Is(err, errChecksum) {
+		t.Fatalf("Open: err = %v, want errChecksum", err)
+	}
+	if got := fileSize(t, path); got != int64(len(data)) {
+		t.Fatalf("file size = %d, want unchanged %d", got, len(data))
+	}
+}
+
+// TestOpenRecoversTornFileHeader: a crash while creating the database
+// leaves part of the header. Nothing was stored yet, so start fresh.
+func TestOpenRecoversTornFileHeader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ocky.db")
+	os.WriteFile(path, []byte("OCK"), 0o644)
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	if r := s.Recovery(); r == nil || r.TruncatedAt != 0 || r.DroppedBytes != 3 {
+		t.Fatalf("Recovery = %+v, want truncated at 0, 3 bytes dropped", r)
+	}
+	if got := fileSize(t, path); got != fileHeaderSize {
+		t.Fatalf("file size = %d, want a fresh %d-byte header", got, fileHeaderSize)
 	}
 }

@@ -46,6 +46,12 @@ func main() {
 	}
 	defer db.Close()
 
+	if r := db.Recovery(); r != nil {
+		fmt.Fprintf(os.Stderr, "ocky: warning: recovered from a damaged end of file: %v. "+
+			"Dropped %d bytes from byte %d onward (an unfinished last write).\n",
+			r.Reason, r.DroppedBytes, r.TruncatedAt)
+	}
+
 	in := bufio.NewScanner(os.Stdin)
 
 	fmt.Printf("ocky — %s, %d keys loaded — type 'help' for commands\n", *path, db.Len())

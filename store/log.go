@@ -38,6 +38,11 @@ var (
 	// errCorrupt means a record header contains impossible values.
 	errCorrupt = errors.New("corrupt record")
 
+	// errUnknownOp means a record passed its CRC check but has an op we
+	// do not know. The bytes are exactly as written, so this is not disk
+	// damage: the file came from a newer or buggy version of ocky.
+	errUnknownOp = errors.New("unknown op")
+
 	// errChecksum means a record's bytes do not match its stored CRC:
 	// something changed them after they were written.
 	errChecksum = errors.New("checksum mismatch")
@@ -178,41 +183,68 @@ func (l *appendLog) close() error {
 	return l.f.Close()
 }
 
+// corruptionError describes the first bad record replay ran into.
+// It carries the facts a caller needs to decide whether the damage can
+// be repaired safely.
+type corruptionError struct {
+	offset   int64 // where the bad record starts
+	end      int64 // where the bad record claims to end
+	fileSize int64
+	err      error // errTornRecord, errChecksum, errCorrupt or errUnknownOp
+}
+
+func (e *corruptionError) Error() string {
+	return fmt.Sprintf("%v at byte %d", e.err, e.offset)
+}
+
+// Unwrap lets errors.Is see the cause, e.g. errors.Is(err, errChecksum).
+func (e *corruptionError) Unwrap() error { return e.err }
+
+// atTail reports whether the bad record reaches the end of the file,
+// i.e. no data follows it. That is what a crash during the last write
+// looks like; damage with data after it does not come from a crash.
+func (e *corruptionError) atTail() bool { return e.end >= e.fileSize }
+
 // decodeRecord reads exactly one record from r and verifies its CRC.
+//
+// size is the record's total length as declared by its header, so the
+// caller knows where the next record starts. It is set even when the
+// record turns out to be bad, as long as the header could be read.
 //
 // It returns io.EOF only when r is empty, i.e. the previous record
 // ended exactly at the end of the file. Running out of bytes partway
 // through a record returns errTornRecord; bytes that do not match the
 // stored CRC return errChecksum.
-func decodeRecord(r io.Reader) (o op, key, value string, err error) {
+func decodeRecord(r io.Reader) (o op, key, value string, size int64, err error) {
 	// io.ReadFull keeps reading until the buffer is full. A plain Read
 	// may legally return fewer bytes than asked for.
 	var hdr [headerSize]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		if err == io.ErrUnexpectedEOF {
-			return 0, "", "", errTornRecord // got some header bytes, not all
+			return 0, "", "", 0, errTornRecord // got some header bytes, not all
 		}
-		return 0, "", "", err // io.EOF: clean end, or a real read error
+		return 0, "", "", 0, err // io.EOF: clean end, or a real read error
 	}
 
 	storedCRC := binary.BigEndian.Uint32(hdr[0:4])
 	keyLen := binary.BigEndian.Uint32(hdr[5:9])
 	valLen := binary.BigEndian.Uint32(hdr[9:13])
+	size = headerSize + int64(keyLen) + int64(valLen)
 
 	// We cannot verify the CRC before reading the body, and we cannot read
 	// the body without trusting the lengths. So check the lengths against
 	// the limits first, purely so a damaged length cannot make us allocate
 	// gigabytes. The CRC below then confirms they were really right.
 	if keyLen > maxKeySize || valLen > maxValueSize {
-		return 0, "", "", fmt.Errorf("%w: lengths %d/%d over limit", errCorrupt, keyLen, valLen)
+		return 0, "", "", size, fmt.Errorf("%w: lengths %d/%d over limit", errCorrupt, keyLen, valLen)
 	}
 
 	body := make([]byte, keyLen+valLen)
 	if _, err := io.ReadFull(r, body); err != nil {
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return 0, "", "", errTornRecord // header was there, body was cut off
+			return 0, "", "", size, errTornRecord // header was there, body was cut off
 		}
-		return 0, "", "", err
+		return 0, "", "", size, err
 	}
 
 	// Recompute the CRC over op, lengths, key and value, exactly the bytes
@@ -220,34 +252,42 @@ func decodeRecord(r io.Reader) (o op, key, value string, err error) {
 	crc := crc32.Update(0, crcTable, hdr[4:])
 	crc = crc32.Update(crc, crcTable, body)
 	if crc != storedCRC {
-		return 0, "", "", fmt.Errorf("%w: stored %08x, computed %08x", errChecksum, storedCRC, crc)
+		return 0, "", "", size, fmt.Errorf("%w: stored %08x, computed %08x", errChecksum, storedCRC, crc)
 	}
 
-	// Only now is the header trustworthy. A valid CRC with an unknown op
-	// means a bug or a newer format, not disk damage.
+	// Only now is the header trustworthy.
 	o = op(hdr[4])
 	if o != opSet && o != opDelete {
-		return 0, "", "", fmt.Errorf("%w: unknown op %d", errCorrupt, o)
+		return 0, "", "", size, fmt.Errorf("%w %d", errUnknownOp, o)
 	}
-	return o, string(body[:keyLen]), string(body[keyLen:]), nil
+	return o, string(body[:keyLen]), string(body[keyLen:]), size, nil
 }
 
 // replay reads the log at path from start to end and rebuilds the
 // key-value map it describes. A missing file means an empty database.
 //
-// On error, replay still returns everything it rebuilt before the bad
-// record, so a caller can decide whether to keep it.
-func replay(path string) (map[string]string, error) {
-	data := make(map[string]string)
+// goodEnd is the byte offset just past the last valid record: the file
+// is trustworthy up to there. If replay hits a bad record, the error
+// wraps a *corruptionError, and data still holds everything rebuilt up
+// to goodEnd, so the caller can decide whether to keep it. replay itself
+// never modifies the file.
+func replay(path string) (data map[string]string, goodEnd int64, err error) {
+	data = make(map[string]string)
 
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return data, nil
+		return data, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	fileSize := info.Size()
 
 	// bufio reads the file in 4 KB chunks, so each small ReadFull is
 	// served from memory instead of costing a system call.
@@ -258,25 +298,30 @@ func replay(path string) (map[string]string, error) {
 	hdr := make([]byte, fileHeaderSize)
 	if _, err := io.ReadFull(r, hdr); err != nil {
 		if err == io.EOF {
-			return data, nil
+			return data, 0, nil
 		}
 		if err == io.ErrUnexpectedEOF {
-			return data, fmt.Errorf("replay %s: file header: %w", path, errTornRecord)
+			ce := &corruptionError{offset: 0, end: fileSize, fileSize: fileSize, err: errTornRecord}
+			return data, 0, fmt.Errorf("replay %s: file header: %w", path, ce)
 		}
-		return nil, err
+		return nil, 0, err
 	}
 	if err := checkFileHeader(hdr); err != nil {
-		return nil, fmt.Errorf("replay %s: %w", path, err)
+		return nil, 0, fmt.Errorf("replay %s: %w", path, err)
 	}
 
-	offset := int64(fileHeaderSize) // where the current record starts, for error messages
+	offset := int64(fileHeaderSize) // where the current record starts
 	for {
-		o, key, value, err := decodeRecord(r)
+		o, key, value, size, err := decodeRecord(r)
 		if err == io.EOF {
-			return data, nil
+			return data, offset, nil
 		}
 		if err != nil {
-			return data, fmt.Errorf("replay %s at byte %d: %w", path, offset, err)
+			ce := &corruptionError{offset: offset, end: offset + size, fileSize: fileSize, err: err}
+			if errors.Is(err, errTornRecord) {
+				ce.end = fileSize // a torn record by definition runs into the end
+			}
+			return data, offset, fmt.Errorf("replay %s: %w", path, ce)
 		}
 
 		switch o {
@@ -285,6 +330,20 @@ func replay(path string) (map[string]string, error) {
 		case opDelete:
 			delete(data, key)
 		}
-		offset += int64(headerSize + len(key) + len(value))
+		offset += size
 	}
+}
+
+// truncateFile cuts the file at path down to size bytes and makes sure
+// the new length is on disk before returning.
+func truncateFile(path string, size int64) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Truncate(size); err != nil {
+		return err
+	}
+	return f.Sync()
 }
