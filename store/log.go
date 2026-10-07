@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 )
@@ -27,7 +28,15 @@ var (
 
 	// errCorrupt means a record header contains impossible values.
 	errCorrupt = errors.New("corrupt record")
+
+	// errChecksum means a record's bytes do not match its stored CRC:
+	// something changed them after they were written.
+	errChecksum = errors.New("checksum mismatch")
 )
+
+// crcTable selects the CRC32-C (Castagnoli) polynomial, which modern CPUs
+// compute with a dedicated instruction.
+var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
 // op says what a log record does.
 type op byte
@@ -38,25 +47,28 @@ const (
 )
 
 // headerSize is the fixed part of every record:
-// 1 byte op + 4 bytes key length + 4 bytes value length.
-const headerSize = 1 + 4 + 4
+// 4 bytes CRC + 1 byte op + 4 bytes key length + 4 bytes value length.
+const headerSize = 4 + 1 + 4 + 4
 
 // encodeRecord turns one change into bytes:
 //
-//	┌────┬─────────┬─────────┬─────┬───────┐
-//	│ op │ key len │ val len │ key │ value │
-//	│ 1B │   4B    │   4B    │ N B │  M B  │
-//	└────┴─────────┴─────────┴─────┴───────┘
+//	┌───────┬────┬─────────┬─────────┬─────┬───────┐
+//	│ crc32 │ op │ key len │ val len │ key │ value │
+//	│  4B   │ 1B │   4B    │   4B    │ N B │  M B  │
+//	└───────┴────┴─────────┴─────────┴─────┴───────┘
+//	        └──────── crc covers all of this ───────┘
 //
-// Lengths are big-endian (most significant byte first), so they read
+// Numbers are big-endian (most significant byte first), so they read
 // naturally in a hex dump: 5 is 00 00 00 05.
 func encodeRecord(o op, key, value string) []byte {
 	buf := make([]byte, headerSize+len(key)+len(value))
-	buf[0] = byte(o)
-	binary.BigEndian.PutUint32(buf[1:5], uint32(len(key)))
-	binary.BigEndian.PutUint32(buf[5:9], uint32(len(value)))
+	buf[4] = byte(o)
+	binary.BigEndian.PutUint32(buf[5:9], uint32(len(key)))
+	binary.BigEndian.PutUint32(buf[9:13], uint32(len(value)))
 	copy(buf[headerSize:], key)
 	copy(buf[headerSize+len(key):], value)
+	// Fill in the CRC last, once every byte it protects is in place.
+	binary.BigEndian.PutUint32(buf[0:4], crc32.Checksum(buf[4:], crcTable))
 	return buf
 }
 
@@ -105,11 +117,12 @@ func (l *appendLog) close() error {
 	return l.f.Close()
 }
 
-// decodeRecord reads exactly one record from r.
+// decodeRecord reads exactly one record from r and verifies its CRC.
 //
 // It returns io.EOF only when r is empty, i.e. the previous record
 // ended exactly at the end of the file. Running out of bytes partway
-// through a record returns errTornRecord.
+// through a record returns errTornRecord; bytes that do not match the
+// stored CRC return errChecksum.
 func decodeRecord(r io.Reader) (o op, key, value string, err error) {
 	// io.ReadFull keeps reading until the buffer is full. A plain Read
 	// may legally return fewer bytes than asked for.
@@ -121,13 +134,14 @@ func decodeRecord(r io.Reader) (o op, key, value string, err error) {
 		return 0, "", "", err // io.EOF: clean end, or a real read error
 	}
 
-	o = op(hdr[0])
-	keyLen := binary.BigEndian.Uint32(hdr[1:5])
-	valLen := binary.BigEndian.Uint32(hdr[5:9])
+	storedCRC := binary.BigEndian.Uint32(hdr[0:4])
+	keyLen := binary.BigEndian.Uint32(hdr[5:9])
+	valLen := binary.BigEndian.Uint32(hdr[9:13])
 
-	if o != opSet && o != opDelete {
-		return 0, "", "", fmt.Errorf("%w: unknown op %d", errCorrupt, o)
-	}
+	// We cannot verify the CRC before reading the body, and we cannot read
+	// the body without trusting the lengths. So check the lengths against
+	// the limits first, purely so a damaged length cannot make us allocate
+	// gigabytes. The CRC below then confirms they were really right.
 	if keyLen > maxKeySize || valLen > maxValueSize {
 		return 0, "", "", fmt.Errorf("%w: lengths %d/%d over limit", errCorrupt, keyLen, valLen)
 	}
@@ -138,6 +152,21 @@ func decodeRecord(r io.Reader) (o op, key, value string, err error) {
 			return 0, "", "", errTornRecord // header was there, body was cut off
 		}
 		return 0, "", "", err
+	}
+
+	// Recompute the CRC over op, lengths, key and value, exactly the bytes
+	// encodeRecord covered, and compare with the stored one.
+	crc := crc32.Update(0, crcTable, hdr[4:])
+	crc = crc32.Update(crc, crcTable, body)
+	if crc != storedCRC {
+		return 0, "", "", fmt.Errorf("%w: stored %08x, computed %08x", errChecksum, storedCRC, crc)
+	}
+
+	// Only now is the header trustworthy. A valid CRC with an unknown op
+	// means a bug or a newer format, not disk damage.
+	o = op(hdr[4])
+	if o != opSet && o != opDelete {
+		return 0, "", "", fmt.Errorf("%w: unknown op %d", errCorrupt, o)
 	}
 	return o, string(body[:keyLen]), string(body[keyLen:]), nil
 }

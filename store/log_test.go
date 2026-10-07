@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 func TestEncodeRecord(t *testing.T) {
 	got := encodeRecord(opSet, "name", "alice")
 	want := []byte{
+		0x39, 0x25, 0x30, 0x80, // CRC32-C of everything below
 		0x01,                   // op = set
 		0x00, 0x00, 0x00, 0x04, // key len = 4
 		0x00, 0x00, 0x00, 0x05, // val len = 5
@@ -128,10 +130,13 @@ func TestReplayTorn(t *testing.T) {
 	}
 }
 
+// TestReplayUnknownOp writes a record whose op is invalid but whose CRC
+// is correct, as a buggy or newer version of ocky might.
 func TestReplayUnknownOp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ocky.db")
 	rec := encodeRecord(opSet, "k", "v")
-	rec[0] = 7 // no such op
+	rec[4] = 7 // no such op
+	binary.BigEndian.PutUint32(rec[0:4], crc32.Checksum(rec[4:], crcTable))
 	os.WriteFile(path, rec, 0o644)
 
 	if _, err := replay(path); !errors.Is(err, errCorrupt) {
@@ -144,7 +149,7 @@ func TestReplayUnknownOp(t *testing.T) {
 func TestReplayHugeLength(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ocky.db")
 	rec := encodeRecord(opSet, "k", "v")
-	binary.BigEndian.PutUint32(rec[5:9], 0xFFFFFFFF) // value length = 4 GB
+	binary.BigEndian.PutUint32(rec[9:13], 0xFFFFFFFF) // value length = 4 GB
 	os.WriteFile(path, rec, 0o644)
 
 	if _, err := replay(path); !errors.Is(err, errCorrupt) {
@@ -166,5 +171,33 @@ func TestAppendTooLarge(t *testing.T) {
 	bigValue := strings.Repeat("v", maxValueSize+1)
 	if err := l.append(opSet, "k", bigValue); !errors.Is(err, ErrValueTooLarge) {
 		t.Fatalf("big value: err = %v, want ErrValueTooLarge", err)
+	}
+}
+
+// TestReplayChecksum flips one byte in each part of a record and checks
+// that the CRC catches it. This is the "change a to A" experiment.
+func TestReplayChecksum(t *testing.T) {
+	// set name alice: crc 0-3, op 4, key len 5-8, val len 9-12,
+	// key "name" 13-16, value "alice" 17-21.
+	cases := []struct {
+		name string
+		pos  int
+		b    byte
+	}{
+		{"crc", 0, 0x00},
+		{"op", 4, 0x02},      // set -> delete
+		{"key len", 8, 0x03}, // 4 -> 3
+		{"key", 13, 'N'},     // name -> Name
+		{"value", 17, 'A'},   // alice -> Alice
+	}
+	for _, c := range cases {
+		path := filepath.Join(t.TempDir(), "ocky.db")
+		rec := encodeRecord(opSet, "name", "alice")
+		rec[c.pos] = c.b
+		os.WriteFile(path, rec, 0o644)
+
+		if _, err := replay(path); !errors.Is(err, errChecksum) {
+			t.Errorf("%s changed: err = %v, want errChecksum", c.name, err)
+		}
 	}
 }
