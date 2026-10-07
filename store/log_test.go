@@ -45,11 +45,13 @@ func TestAppendLog(t *testing.T) {
 	}
 	t.Logf("log file is %d bytes:\n%s", len(data), hex.Dump(data))
 
-	want := append(encodeRecord(opSet, "name", "alice"),
-		append(encodeRecord(opSet, "city", "paris"),
-			encodeRecord(opDelete, "city", "")...)...)
+	var want []byte
+	want = append(want, encodeFileHeader()...)
+	want = append(want, encodeRecord(opSet, "name", "alice")...)
+	want = append(want, encodeRecord(opSet, "city", "paris")...)
+	want = append(want, encodeRecord(opDelete, "city", "")...)
 	if !bytes.Equal(data, want) {
-		t.Fatalf("file contents do not match the three appended records")
+		t.Fatalf("file contents do not match the header plus three appended records")
 	}
 }
 
@@ -137,7 +139,7 @@ func TestReplayUnknownOp(t *testing.T) {
 	rec := encodeRecord(opSet, "k", "v")
 	rec[4] = 7 // no such op
 	binary.BigEndian.PutUint32(rec[0:4], crc32.Checksum(rec[4:], crcTable))
-	os.WriteFile(path, rec, 0o644)
+	os.WriteFile(path, withHeader(rec), 0o644)
 
 	if _, err := replay(path); !errors.Is(err, errCorrupt) {
 		t.Fatalf("err = %v, want errCorrupt", err)
@@ -150,7 +152,7 @@ func TestReplayHugeLength(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ocky.db")
 	rec := encodeRecord(opSet, "k", "v")
 	binary.BigEndian.PutUint32(rec[9:13], 0xFFFFFFFF) // value length = 4 GB
-	os.WriteFile(path, rec, 0o644)
+	os.WriteFile(path, withHeader(rec), 0o644)
 
 	if _, err := replay(path); !errors.Is(err, errCorrupt) {
 		t.Fatalf("err = %v, want errCorrupt", err)
@@ -194,10 +196,69 @@ func TestReplayChecksum(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "ocky.db")
 		rec := encodeRecord(opSet, "name", "alice")
 		rec[c.pos] = c.b
-		os.WriteFile(path, rec, 0o644)
+		os.WriteFile(path, withHeader(rec), 0o644)
 
 		if _, err := replay(path); !errors.Is(err, errChecksum) {
 			t.Errorf("%s changed: err = %v, want errChecksum", c.name, err)
+		}
+	}
+}
+
+// withHeader prefixes raw record bytes with a valid file header, for
+// tests that build log files by hand.
+func withHeader(records []byte) []byte {
+	return append(encodeFileHeader(), records...)
+}
+
+func TestFileHeaderWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ocky.db")
+	l, err := openLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.close()
+
+	data, _ := os.ReadFile(path)
+	want := []byte{'O', 'C', 'K', 'Y', 0x00, 0x00, 0x00, 0x01}
+	if !bytes.Equal(data, want) {
+		t.Fatalf("new file = %x, want %x", data, want)
+	}
+
+	// Reopening an existing file must not write a second header.
+	l, _ = openLog(path)
+	l.close()
+	data, _ = os.ReadFile(path)
+	if len(data) != fileHeaderSize {
+		t.Fatalf("after reopen file is %d bytes, want %d", len(data), fileHeaderSize)
+	}
+}
+
+func TestReplayFileHeader(t *testing.T) {
+	cases := []struct {
+		name    string
+		content []byte
+		wantErr error // nil means: opens fine as an empty database
+	}{
+		{"empty file", nil, nil},
+		{"header only", encodeFileHeader(), nil},
+		{"partial header", []byte("OCK"), errTornRecord},
+		{"wrong magic", []byte("PK\x03\x04\x00\x00\x00\x01"), ErrNotOckyFile},
+		{"brick 2 file", encodeRecord(opSet, "k", "v")[4:], ErrNotOckyFile}, // old layout: no header, no CRC
+		{"future version", []byte{'O', 'C', 'K', 'Y', 0, 0, 0, 2}, ErrUnsupportedVersion},
+	}
+	for _, c := range cases {
+		path := filepath.Join(t.TempDir(), "ocky.db")
+		os.WriteFile(path, c.content, 0o644)
+
+		data, err := replay(path)
+		if c.wantErr == nil {
+			if err != nil || len(data) != 0 {
+				t.Errorf("%s: got %v, %v; want empty map, no error", c.name, data, err)
+			}
+			continue
+		}
+		if !errors.Is(err, c.wantErr) {
+			t.Errorf("%s: err = %v, want %v", c.name, err, c.wantErr)
 		}
 	}
 }

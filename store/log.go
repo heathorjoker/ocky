@@ -22,6 +22,15 @@ var (
 	ErrKeyTooLarge   = errors.New("key too large")
 	ErrValueTooLarge = errors.New("value too large")
 
+	// ErrNotOckyFile means the file does not start with the ocky magic
+	// bytes: it is some other kind of file, or one written before the
+	// file header existed.
+	ErrNotOckyFile = errors.New("not an ocky database file")
+
+	// ErrUnsupportedVersion means the file is an ocky file, but in a
+	// format version this build does not understand.
+	ErrUnsupportedVersion = errors.New("unsupported file format version")
+
 	// errTornRecord means the file ends in the middle of a record,
 	// typically because the program crashed while writing it.
 	errTornRecord = errors.New("torn record at end of log")
@@ -37,6 +46,40 @@ var (
 // crcTable selects the CRC32-C (Castagnoli) polynomial, which modern CPUs
 // compute with a dedicated instruction.
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
+
+// Every log file starts with an 8-byte header:
+//
+//	┌────────┬─────────┐
+//	│ "OCKY" │ version │
+//	│   4B   │   4B    │
+//	└────────┴─────────┘
+//
+// The magic bytes identify the file as ours; the version says which
+// record layout follows. Bump fileVersion whenever the layout changes.
+const (
+	fileMagic      = "OCKY"
+	fileVersion    = 1 // 1: records carry a CRC32-C
+	fileHeaderSize = 4 + 4
+)
+
+// encodeFileHeader returns the 8 bytes every log file starts with.
+func encodeFileHeader() []byte {
+	buf := make([]byte, fileHeaderSize)
+	copy(buf[0:4], fileMagic)
+	binary.BigEndian.PutUint32(buf[4:8], fileVersion)
+	return buf
+}
+
+// checkFileHeader validates the first 8 bytes of a log file.
+func checkFileHeader(hdr []byte) error {
+	if string(hdr[0:4]) != fileMagic {
+		return fmt.Errorf("%w: first bytes are %x, want %x (%q)", ErrNotOckyFile, hdr[0:4], fileMagic, fileMagic)
+	}
+	if v := binary.BigEndian.Uint32(hdr[4:8]); v != fileVersion {
+		return fmt.Errorf("%w: file is version %d, this build reads version %d", ErrUnsupportedVersion, v, fileVersion)
+	}
+	return nil
+}
 
 // op says what a log record does.
 type op byte
@@ -79,10 +122,28 @@ type appendLog struct {
 
 // openLog opens the log at path, creating it if it does not exist.
 // O_APPEND makes every write go to the end of the file.
+//
+// A new (empty) file gets the file header written first. An existing
+// file is expected to have been checked by replay already.
 func openLog(path string) (*appendLog, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if info.Size() == 0 {
+		if _, err := f.Write(encodeFileHeader()); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return nil, err
+		}
 	}
 	return &appendLog{f: f}, nil
 }
@@ -192,7 +253,23 @@ func replay(path string) (map[string]string, error) {
 	// served from memory instead of costing a system call.
 	r := bufio.NewReader(f)
 
-	var offset int64 // where the current record starts, for error messages
+	// An empty file is a database that was created but never written to
+	// (the program may have stopped before writing the header).
+	hdr := make([]byte, fileHeaderSize)
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		if err == io.EOF {
+			return data, nil
+		}
+		if err == io.ErrUnexpectedEOF {
+			return data, fmt.Errorf("replay %s: file header: %w", path, errTornRecord)
+		}
+		return nil, err
+	}
+	if err := checkFileHeader(hdr); err != nil {
+		return nil, fmt.Errorf("replay %s: %w", path, err)
+	}
+
+	offset := int64(fileHeaderSize) // where the current record starts, for error messages
 	for {
 		o, key, value, err := decodeRecord(r)
 		if err == io.EOF {
