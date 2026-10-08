@@ -3,15 +3,15 @@
 **Append-only log**: a file you only ever add to the end of. Never edited in
 place. (Brick 2)
 
+**B+ tree**: a wide, shallow, sorted tree where each node is one disk page,
+values live only in leaves, and leaves are linked for range scans. Used by
+SQLite, InnoDB, Postgres indexes. (Brick 5)
+
 **Big-endian**: storing a multi-byte number most significant byte first:
 5 as `00 00 00 05`. Little-endian is the reverse. (Brick 2)
 
 **Bitcask**: Riak's storage engine; a log-structured store whose in-memory
 map holds file offsets. (Brick 2)
-
-**B+ tree**: a wide, shallow, sorted tree where each node is one disk page,
-values live only in leaves, and leaves are linked for range scans. Used by
-SQLite, InnoDB, Postgres indexes. (Brick 5)
 
 **Buffer pool**: a cache of disk pages in RAM, managed by the database
 itself. (Brick 6)
@@ -39,6 +39,9 @@ error bursts up to 32 bits. C = Castagnoli variant, hardware accelerated.
 **`defer`**: Go statement that runs a call when the surrounding function
 returns, by any path. (Brick 1)
 
+**Doublewrite buffer**: InnoDB's torn-page defence: write each page to a
+scratch area first, then to its real place. (Brick 4)
+
 **Durability**: once a write is confirmed, it survives crashes. Achieved
 with fsync. (Brick 2)
 
@@ -47,6 +50,9 @@ with fsync. (Brick 2)
 
 **fsync**: system call that waits until written bytes are physically on
 disk. (Brick 2)
+
+**Full page write**: Postgres logging a page's entire image to the WAL on
+its first change after a checkpoint, to repair torn pages. (Brick 4)
 
 **Group commit**: batching many writes into one fsync. (Brick 2)
 
@@ -65,11 +71,11 @@ e.g. `OCKY`, `\x89PNG`. (Brick 3)
 **mmap**: asking the OS to map a file into memory, loading pages on demand.
 (Brick 2)
 
-**MVCC**: multi-version concurrency control; readers see snapshots, writers
-create new versions. (Brick 1)
-
 **Mutex / RWMutex**: a lock. RW allows many readers or one writer.
 (Brick 1)
+
+**MVCC**: multi-version concurrency control; readers see snapshots, writers
+create new versions. (Brick 1)
 
 **`O_APPEND`**: file flag that forces every write to the end of the file.
 (Brick 2)
@@ -77,10 +83,10 @@ create new versions. (Brick 1)
 **Overflow page**: a page holding part of a value too big for one page.
 (Brick 4)
 
-**Page**: a fixed-size block of a database file (4 KB in ocky). (Brick 4)
-
 **Page ID**: a page's number; its file offset is `id × page size`.
 (Brick 4)
+
+**Page**: a fixed-size block of a database file (4 KB in ocky). (Brick 4)
 
 **Pager**: the component that reads and writes pages by ID. (Brick 4)
 
@@ -93,11 +99,17 @@ state. (Brick 2)
 **Salt**: a random value per log generation, stored in every record so
 leftovers from older generations are recognized. (Brick 3)
 
+**Sector**: the smallest unit a disk writes all-or-nothing (512 B or 4 KB).
+(Brick 4)
+
 **Slotted page**: a page layout with a slot array pointing to
 variable-size records inside the page. (Brick 4)
 
 **Storage engine**: the bottom layer of a database that stores and
 retrieves data. (Brick 1)
+
+**Torn page**: a page overwritten partially by a crash: half old, half new.
+(Brick 4)
 
 **Torn write / torn record**: a write cut off partway, usually by a crash.
 (Brick 2–3)

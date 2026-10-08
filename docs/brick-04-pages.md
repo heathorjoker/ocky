@@ -59,6 +59,46 @@ file becomes a giant array of pages.
   writes. That is exactly what the WAL protects against, so the log from
   bricks 2–3 gets a new job.
 
+### Why in-place updates need the WAL (torn pages)
+
+With the log, a crash can only damage the **new** write: old records are
+never touched, and a torn tail is cut off (brick 3).
+
+With pages, changing one key means **overwriting the whole page where it
+sits**. Disks only guarantee that a single sector (512 B, sometimes 4 KB) is
+written all-or-nothing, so a crash can leave a 4 KB page half new, half old:
+a **torn page**. Now the old version is gone *and* the new one is incomplete.
+All keys on that page are lost, and if it is a B+ tree node, the pointers to
+its children too. A page checksum detects this but cannot bring data back.
+
+Fix, the write-ahead rule: **before overwriting a page, write the change to
+the log and fsync.**
+
+```
+1. append "page 7 new contents" to the log, fsync
+2. overwrite page 7 in the file
+```
+
+| Crash during | After restart | Recovery |
+|---|---|---|
+| step 1 | log tail torn, page 7 untouched (old) | truncate torn tail (brick 3): consistent old state |
+| step 2 | page 7 torn, log has full new version | replay the log, rewrite page 7 |
+| after both | all fine | nothing |
+
+Every case ends consistent. The append/fsync/CRC/truncate code from bricks
+2–3 is reused; only its job changes, from *being* the database to
+*protecting* it.
+
+How real databases do it:
+
+- **Postgres "full page writes":** the first change to a page after a
+  checkpoint puts the **entire page image** in the WAL.
+- **SQLite WAL mode:** new page versions go only to the WAL; the main file
+  is updated at checkpoint, with the WAL still holding full copies.
+- **MySQL InnoDB doublewrite buffer:** write each page to a scratch area
+  first, then to its real place; a torn real write is restored from the
+  scratch copy.
+
 ### Page sizes in real databases
 
 | Database | Page size |
