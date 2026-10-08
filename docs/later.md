@@ -35,6 +35,12 @@ Rewrite the log keeping only the latest value of each key. Dropped from the
 roadmap because the WAL will be truncated at checkpoints instead; worth
 revisiting as a side quest together with LSM trees.
 
+## Copy-on-write B+ tree
+
+LMDB/BoltDB style: never overwrite pages, write new copies up to the root.
+No torn pages and no WAL needed, at the cost of more page writes per change.
+A side quest after the update-in-place B+ tree works.
+
 ## Strict-recovery flag
 
 Optionally refuse even torn tails and recover only when asked (`-recover`).

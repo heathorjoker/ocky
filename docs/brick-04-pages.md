@@ -59,6 +59,37 @@ file becomes a giant array of pages.
   writes. That is exactly what the WAL protects against, so the log from
   bricks 2–3 gets a new job.
 
+### Wait, aren't we appending everything?
+
+Not any more. Pages are a deliberate switch from append-only to
+**update-in-place**, and afterwards there are **two files** with different
+rules:
+
+```
+data file (pages):  [page 0][page 1]...[page 7]...   ← pages overwritten where they sit
+log file (WAL):     [rec][rec][rec]...               ← still append-only, like today
+```
+
+Why switch? A B+ tree is pages pointing to each other by page ID. Changing a
+key rewrites its page **in the same place**, so every pointer to that page
+stays valid. If the new copy were appended instead (say as page 912), the
+parent's pointer would have to change, so the parent gets a new copy too,
+and so on up to the root, on every change.
+
+That ripple is actually a real design: **copy-on-write (CoW) B+ trees**
+(LMDB, BoltDB) never overwrite a page; they write new copies of the changed
+page and every page above it, then switch the root.
+
+| | Update-in-place + WAL | Copy-on-write B+ tree |
+|---|---|---|
+| Used by | SQLite, Postgres, InnoDB | LMDB, BoltDB |
+| Changing 1 key writes | 1 page + a log record | ~3–4 pages (path to root) |
+| Torn pages | possible → WAL needed | impossible: old pages untouched |
+| Old pages | overwritten | garbage until reused |
+
+ocky takes the update-in-place + WAL path (SQLite/InnoDB style), reusing the
+log from bricks 2–3. CoW is a possible side quest.
+
 ### Why in-place updates need the WAL (torn pages)
 
 With the log, a crash can only damage the **new** write: old records are

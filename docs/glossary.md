@@ -29,6 +29,10 @@ real pages, so the old WAL can be discarded. (Brick 2, later)
 **Compaction**: rewriting a log to drop overwritten and deleted values.
 (Brick 2, postponed)
 
+**Copy-on-write (CoW) B+ tree**: a B+ tree that never overwrites pages;
+a change writes new copies of the page and every page above it, then
+switches the root. LMDB, BoltDB. (Brick 4)
+
 **CRC32 / CRC32-C**: a 4-byte checksum that catches all single-bit flips and
 error bursts up to 32 bits. C = Castagnoli variant, hardware accelerated.
 (Brick 3)
