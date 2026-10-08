@@ -6,7 +6,7 @@
 
 1. Why pages exist ✅
 2. The pager: read and write page N of a file ✅
-3. Page 0, the file header page: magic, version, page size, page count
+3. Page 0, the file header page: magic, version, page size ✅
 4. Page checksums
 5. The slotted page: fitting variable-size records into a fixed-size page
 6. A page-dump tool, README, push
@@ -204,3 +204,49 @@ func (p *Pager) Close() error
 | `TestOutOfRange` | reading or writing past the end is refused |
 | `TestBadPageSize` | writes must be exactly one page |
 | `TestPartialPageFile` | a file with stray bytes after the last page is refused |
+
+## Page 0: the header page
+
+```
+offset 0   "OCKYPAGE"   8 bytes   magic
+offset 8   version = 1  4 bytes
+offset 12  page size    4 bytes   4096
+offset 16… zeros                  reserved: root page ID, free list, ...
+```
+
+- **A new file** gets its header page written and fsynced immediately, so a
+  brand-new page file is exactly 4096 bytes. **Data pages start at 1.**
+- **An existing file** has page 0 checked on open: wrong magic
+  (`ErrNotPageFile`), unknown version (`ErrUnsupportedVersion`) or a
+  different page size (`ErrPageSizeMismatch`) means refuse. An ocky *log*
+  file starts with `OCKY` but not `OCKYPAGE`, so the two cannot be confused.
+- **Page 0 belongs to the pager.** `WritePage(0, ...)` returns
+  `ErrHeaderPage`; later header fields will get dedicated pager methods.
+
+### Design notes
+
+- **Why a whole 4 KB page for 16 bytes?** It keeps "page N is at
+  N × 4096" true with no exceptions, and leaves room for the fields the
+  database needs to find everything else: the B+ tree's root page ID and the
+  head of the free list. SQLite keeps its 100-byte header at the start of
+  page 1 (SQLite numbers pages from 1) and uses the rest of that page for
+  data.
+- **Why store the page size?** A file written with 8 KB pages and read with
+  4 KB pages would have every offset wrong. Storing it turns a silent mess
+  into a clear error. (SQLite stores it too, and allows choosing it per
+  database.)
+- **Why not store the page count?** It can always be computed from the file
+  size (`size / 4096`). Storing it twice invites the two to disagree after a
+  crash. SQLite does store it, but then has to validate it against the file
+  size anyway.
+
+### Where things live now
+
+| | Log file (`store`) | Page file (`pager`) |
+|---|---|---|
+| Used by the shell | yes, `ocky.db` | not yet (tests only) |
+| Header | 8 bytes: `OCKY` + version | page 0: `OCKYPAGE` + version + page size |
+| Adding data | append records | `Allocate` + `WritePage` in place |
+
+In brick 5 they meet: `ocky.db` becomes the page file (B+ tree) and the log
+becomes the WAL next to it, like SQLite's `mydb` + `mydb-wal`.
