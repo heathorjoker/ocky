@@ -1,11 +1,11 @@
 # Brick 4: Pages
 
-**Branch:** `Brick4` · **Status:** in progress
+**Branch:** `Brick4` · **Code:** `pager/pager.go` · **Status:** in progress
 
 ## Plan
 
 1. Why pages exist ✅
-2. The pager: read and write page N of a file
+2. The pager: read and write page N of a file ✅
 3. Page 0, the file header page: magic, version, page size, page count
 4. Page checksums
 5. The slotted page: fitting variable-size records into a fixed-size page
@@ -149,3 +149,58 @@ brick 5:  B+ tree nodes = pages, children = page IDs
 brick 6:  hot pages cached in RAM                ← buffer pool
 later:    log = WAL protecting page writes
 ```
+
+## The pager
+
+`pager/pager.go` treats a file as an array of 4 KB pages.
+
+```go
+const PageSize = 4096
+type PageID uint32
+
+func Open(path string) (*Pager, error)
+func (p *Pager) NumPages() uint32
+func (p *Pager) ReadPage(id PageID) ([]byte, error)
+func (p *Pager) WritePage(id PageID, data []byte) error
+func (p *Pager) Allocate() (PageID, error)
+func (p *Pager) Sync() error
+func (p *Pager) Close() error
+```
+
+### Design notes
+
+- **`PageID` is a `uint32`:** 4 billion pages × 4 KB = files up to 16 TB.
+  SQLite also numbers pages with 32 bits. A named type (instead of a plain
+  `uint32`) documents intent and stops page IDs being mixed up with other
+  numbers by accident.
+- **No `O_APPEND`:** pages are written at their own offsets anywhere in the
+  file. Go even refuses `WriteAt` on a file opened with `O_APPEND`.
+- **`ReadAt` / `WriteAt`** take an absolute offset (`id × PageSize`) and do
+  not move a shared file cursor (they map to the `pread`/`pwrite` system
+  calls). Unlike `Read`, `ReadAt` returns an error whenever it reads fewer
+  bytes than asked, so no `io.ReadFull` loop is needed.
+- **`Allocate`** appends a zero-filled page and returns its ID. Pages are
+  never handed out by `WritePage` past the end, so the file never has holes.
+- **No fsync per write.** `WritePage` only hands bytes to the OS. The caller
+  decides when pages must be durable, because the WAL rule says the log
+  record must reach disk *before* the page does. Syncing inside
+  `WritePage` would take that control away.
+- **File size must be a whole number of pages.** Anything else
+  (`ErrPartialPage`) means a crash cut off a page while it was being
+  allocated. Step 3/4 decide how to recover from it.
+- **Not safe for concurrent use.** `numPages` changes on `Allocate`. The
+  layer above (B+ tree, buffer pool) will hold the lock, so the pager stays
+  simple.
+
+### Tests
+
+| Test | Proves |
+|---|---|
+| `TestNewFileIsEmpty` | new file has 0 pages |
+| `TestAllocate` | IDs 0, 1, 2 in order; file grows by 4 KB each; new pages are zeros |
+| `TestWriteReadPage` | write in any order, overwrite in place, read back |
+| `TestPageOffsets` | page 2 really sits at byte 8192 in the raw file |
+| `TestReopen` | pages and page count survive close/open |
+| `TestOutOfRange` | reading or writing past the end is refused |
+| `TestBadPageSize` | writes must be exactly one page |
+| `TestPartialPageFile` | a file with stray bytes after the last page is refused |

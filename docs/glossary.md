@@ -94,6 +94,9 @@ create new versions. (Brick 1)
 
 **Pager**: the component that reads and writes pages by ID. (Brick 4)
 
+**pread / pwrite (`ReadAt` / `WriteAt`)**: read or write at an absolute
+file offset without moving a shared cursor. (Brick 4)
+
 **Readahead**: the OS prefetching the next part of a file during sequential
 reads. (Brick 2)
 
