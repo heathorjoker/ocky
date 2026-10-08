@@ -48,7 +48,7 @@ func main() {
 
 	if r := db.Recovery(); r != nil {
 		fmt.Fprintf(os.Stderr, "ocky: warning: recovered from a damaged end of file: %v. "+
-			"Dropped %d bytes from byte %d onward (an unfinished last write).\n",
+			"Dropped %d bytes from byte %d onward (most likely an unfinished last write).\n",
 			r.Reason, r.DroppedBytes, r.TruncatedAt)
 	}
 

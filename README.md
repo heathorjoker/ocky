@@ -26,19 +26,38 @@ Commands: `set <key> <value>`, `get <key>`, `del <key>`, `count`, `keys`, `help`
 
 ## How it stores data
 
-Every change is appended to the database file as a binary record:
+The database file starts with an 8-byte header, followed by records:
 
 ```
-┌────┬─────────┬─────────┬─────┬───────┐
-│ op │ key len │ val len │ key │ value │
-│ 1B │   4B    │   4B    │ N B │  M B  │
-└────┴─────────┴─────────┴─────┴───────┘
-op: 1 = set, 2 = delete. Lengths are big-endian.
+file header:  ┌────────┬─────────┐
+              │ "OCKY" │ version │   magic bytes + format version (1)
+              │   4B   │   4B    │
+              └────────┴─────────┘
+
+record:       ┌───────┬────┬─────────┬─────────┬─────┬───────┐
+              │ crc32 │ op │ key len │ val len │ key │ value │
+              │  4B   │ 1B │   4B    │   4B    │ N B │  M B  │
+              └───────┴────┴─────────┴─────────┴─────┴───────┘
+                      └──── CRC32-C covers all of this ─────┘
+op: 1 = set, 2 = delete. Numbers are big-endian.
 ```
 
 The file is never edited in place, only appended to (and fsynced).
 On startup the file is replayed from the beginning to rebuild an in-memory
 map, which serves all reads. Inspect a file with `xxd ocky.db`.
+
+## Crash safety
+
+Every record carries a CRC32-C checksum, so damaged bytes are detected
+instead of being silently loaded. On startup:
+
+| What replay finds | Action |
+|---|---|
+| Torn or damaged **last** record (e.g. crash mid-write) | Cut it off, warn, start normally |
+| Damaged record with more data after it | Refuse to open, report the byte offset |
+| Wrong magic bytes or unknown format version | Refuse to open |
+
+Files written before brick 3 (no header, no checksums) are not readable.
 
 ## Test
 
@@ -50,7 +69,7 @@ go test -race ./...
 
 - [x] 1. In-memory key-value store + shell
 - [x] 2. Persistence (append-only log)
-- [ ] 3. Crash safety (checksums, recovery)
+- [x] 3. Crash safety (checksums, recovery)
 - [ ] 4. Pages (fixed-size disk blocks)
 - [ ] 5. B+ tree on pages
 - [ ] 6. Buffer pool
