@@ -1,0 +1,40 @@
+# ocky study notes
+
+ocky is a database built from scratch, one small brick at a time, to learn
+how databases work inside. These notes explain every concept as it was
+introduced, why each design choice was made, and the questions that came up
+along the way.
+
+## How to use these notes
+
+Read the bricks in order. Each one starts from the problem left by the
+previous brick, so the "why" only makes sense in sequence. For each brick:
+
+1. Read the notes.
+2. Check out the matching branch (`git checkout Brick2`) and read the code.
+3. Run it (`go run ./cmd/ocky`) and the tests (`go test -race ./...`).
+4. Try the experiments listed at the end of the notes.
+
+## Contents
+
+| Brick | Notes | Branch | Big idea |
+|---|---|---|---|
+| 1 | [In-memory key-value store](brick-01-in-memory-kv.md) | `Brick1` | A database is a map behind an API; locks keep it safe |
+| 2 | [Persistence](brick-02-persistence.md) | `Brick2` | Append every change to a file; replay it on startup |
+| 3 | [Crash safety](brick-03-crash-safety.md) | `Brick3` | Checksums detect damage; recover torn tails, refuse the rest |
+| 4 | [Pages](brick-04-pages.md) | `Brick4` | Split the file into fixed-size blocks you can jump to |
+
+- [Glossary](glossary.md): every term, in one place.
+- [Later ideas](later.md): things we deliberately postponed, and when they will matter.
+
+## Roadmap
+
+1. In-memory key-value store + shell ✅
+2. Persistence (append-only log) ✅
+3. Crash safety (checksums, recovery) ✅
+4. Pages (fixed-size disk blocks) ← in progress
+5. B+ tree on pages
+6. Buffer pool
+7. Transactions
+8. Query language
+9. TCP client/server

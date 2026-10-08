@@ -1,0 +1,51 @@
+# Later ideas
+
+Things deliberately postponed, with the reason and the moment they start to
+matter.
+
+## Chained checksums and salts
+
+Each record's CRC continues from the previous record's, and each log
+generation gets a random salt stored in every record.
+
+- **Why later:** the main benefit is rejecting stale records left over when a
+  log file is reused. ocky's log is never reused today.
+- **When:** once the log becomes a WAL that is reset after checkpoints
+  (bricks 4–5). See [brick 3](brick-03-crash-safety.md#chained-checksums-better-or-not).
+
+## `ocky -repair`
+
+A deliberate repair tool for mid-file corruption, which normal startup
+refuses to touch:
+
+- read-only view of the state up to the bad record, or
+- skip bad records whose lengths are intact, rewrite the file, and list
+  exactly what was dropped.
+
+## "Stop at first bad record" policy
+
+SQLite-style: treat the first invalid record as the end of the log and
+start anyway. Makes sense once the log is a WAL on top of the real pages
+(losing the WAL tail loses minutes of changes), not while the log is the
+whole database.
+
+## Compaction
+
+Rewrite the log keeping only the latest value of each key. Dropped from the
+roadmap because the WAL will be truncated at checkpoints instead; worth
+revisiting as a side quest together with LSM trees.
+
+## Strict-recovery flag
+
+Optionally refuse even torn tails and recover only when asked (`-recover`).
+Default stays automatic, like Postgres and SQLite.
+
+## Bigger replay buffer
+
+`bufio.NewReaderSize(f, 1<<20)` would cut system calls 256×. Measure first.
+
+## Finer-grained locking
+
+The global lock is held during fsync, so writes serialize. Options: lock
+striping, row locks, MVCC, group commit. See
+[brick 1](brick-01-in-memory-kv.md#granularity-one-lock-for-everything).

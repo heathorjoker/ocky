@@ -1,0 +1,109 @@
+# Glossary
+
+**Append-only log**: a file you only ever add to the end of. Never edited in
+place. (Brick 2)
+
+**Big-endian**: storing a multi-byte number most significant byte first:
+5 as `00 00 00 05`. Little-endian is the reverse. (Brick 2)
+
+**Bitcask**: Riak's storage engine; a log-structured store whose in-memory
+map holds file offsets. (Brick 2)
+
+**B+ tree**: a wide, shallow, sorted tree where each node is one disk page,
+values live only in leaves, and leaves are linked for range scans. Used by
+SQLite, InnoDB, Postgres indexes. (Brick 5)
+
+**Buffer pool**: a cache of disk pages in RAM, managed by the database
+itself. (Brick 6)
+
+**Chained checksum**: each record's checksum continues from the previous
+record's, so it vouches for the whole history. Used by the SQLite WAL.
+(Brick 3)
+
+**Checkpoint**: the moment a database has written all WAL changes into the
+real pages, so the old WAL can be discarded. (Brick 2, later)
+
+**Coarse-grained (global) lock**: one lock for the whole database.
+(Brick 1)
+
+**Compaction**: rewriting a log to drop overwritten and deleted values.
+(Brick 2, postponed)
+
+**CRC32 / CRC32-C**: a 4-byte checksum that catches all single-bit flips and
+error bursts up to 32 bits. C = Castagnoli variant, hardware accelerated.
+(Brick 3)
+
+**Deadlock**: everyone waits forever for a lock no one will release.
+(Brick 1)
+
+**`defer`**: Go statement that runs a call when the surrounding function
+returns, by any path. (Brick 1)
+
+**Durability**: once a write is confirmed, it survives crashes. Achieved
+with fsync. (Brick 2)
+
+**EOF**: end of file. In Go, signalled by the `io.EOF` error value.
+(Brick 2)
+
+**fsync**: system call that waits until written bytes are physically on
+disk. (Brick 2)
+
+**Group commit**: batching many writes into one fsync. (Brick 2)
+
+**Length prefix**: storing a field's length before its bytes, so readers
+count instead of searching for separators. (Brick 2)
+
+**Log-structured**: storage whose on-disk layout is a log; values have no
+fixed home. (Brick 2)
+
+**LSM tree**: Log-Structured Merge tree; write-optimized; sorted files
+merged in the background. RocksDB, Cassandra. (Brick 2)
+
+**Magic bytes**: fixed bytes at the start of a file identifying its format,
+e.g. `OCKY`, `\x89PNG`. (Brick 3)
+
+**mmap**: asking the OS to map a file into memory, loading pages on demand.
+(Brick 2)
+
+**MVCC**: multi-version concurrency control; readers see snapshots, writers
+create new versions. (Brick 1)
+
+**Mutex / RWMutex**: a lock. RW allows many readers or one writer.
+(Brick 1)
+
+**`O_APPEND`**: file flag that forces every write to the end of the file.
+(Brick 2)
+
+**Overflow page**: a page holding part of a value too big for one page.
+(Brick 4)
+
+**Page**: a fixed-size block of a database file (4 KB in ocky). (Brick 4)
+
+**Page ID**: a page's number; its file offset is `id × page size`.
+(Brick 4)
+
+**Pager**: the component that reads and writes pages by ID. (Brick 4)
+
+**Readahead**: the OS prefetching the next part of a file during sequential
+reads. (Brick 2)
+
+**Replay**: reading a log from the start and redoing each change to rebuild
+state. (Brick 2)
+
+**Salt**: a random value per log generation, stored in every record so
+leftovers from older generations are recognized. (Brick 3)
+
+**Slotted page**: a page layout with a slot array pointing to
+variable-size records inside the page. (Brick 4)
+
+**Storage engine**: the bottom layer of a database that stores and
+retrieves data. (Brick 1)
+
+**Torn write / torn record**: a write cut off partway, usually by a crash.
+(Brick 2–3)
+
+**Update-in-place**: storage where each value has a fixed home that gets
+overwritten. B+ trees. (Brick 2)
+
+**WAL (write-ahead log)**: a log written before the real data structure is
+changed, used for crash recovery. (Brick 2, used from brick 5)

@@ -2,6 +2,8 @@
 
 A database built from scratch, brick by brick, for learning.
 
+**Study notes:** [docs/](docs/README.md) explains every concept, design choice and question, brick by brick.
+
 ## Run
 
 ```sh
