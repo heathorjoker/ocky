@@ -4,7 +4,17 @@
 // written directly without scanning. Higher layers (the B+ tree) refer to
 // pages by their PageID, the way programs refer to memory by address.
 //
-// Page 0 is the header page and belongs to the pager itself:
+// Every page ends with a 4-byte CRC32-C of the rest of the page:
+//
+//	┌──────────────────────────────────┬───────┐
+//	│        usable bytes (4092)       │ crc32 │
+//	└──────────────────────────────────┴───────┘
+//
+// Callers only ever see the usable bytes; the pager adds the checksum on
+// write and verifies it on read.
+//
+// Page 0 is the header page and belongs to the pager itself. Its usable
+// bytes start with:
 //
 //	offset 0   "OCKYPAGE"   8 bytes   magic
 //	offset 8   version      4 bytes   big-endian, currently 1
@@ -19,12 +29,19 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 )
 
 // PageSize is the size of every page in bytes. 4 KB matches the operating
 // system's page size and SQLite's default.
 const PageSize = 4096
+
+// checksumSize is the CRC32-C stored at the end of every page.
+const checksumSize = 4
+
+// UsableSize is how many bytes of each page callers can use.
+const UsableSize = PageSize - checksumSize
 
 // PageID numbers the pages of a file, starting at 0. A uint32 allows
 // 4 billion pages, i.e. files up to 16 TB at 4 KB per page.
@@ -38,18 +55,21 @@ const (
 	fileVersion = 1
 )
 
+// crcTable selects the CRC32-C (Castagnoli) polynomial, as in the log.
+var crcTable = crc32.MakeTable(crc32.Castagnoli)
+
 var (
 	// ErrPageOutOfRange means a page ID beyond the end of the file.
 	ErrPageOutOfRange = errors.New("page out of range")
 
 	// ErrBadPageSize means a write was given a buffer that is not
-	// exactly PageSize bytes.
-	ErrBadPageSize = errors.New("buffer is not exactly one page")
+	// exactly UsableSize bytes.
+	ErrBadPageSize = errors.New("buffer is not exactly one page of usable bytes")
 
-	// ErrPartialPage means the file length is not a whole number of
-	// pages, typically because a crash cut off the last page while it
-	// was being added.
-	ErrPartialPage = errors.New("file ends with a partial page")
+	// ErrChecksum means a page's bytes do not match its stored CRC:
+	// the page was damaged after it was written, or torn while being
+	// written.
+	ErrChecksum = errors.New("page checksum mismatch")
 
 	// ErrNotPageFile means page 0 does not start with the magic bytes.
 	ErrNotPageFile = errors.New("not an ocky page file")
@@ -72,13 +92,20 @@ var (
 // A Pager is not safe for concurrent use; the layer above it is
 // expected to hold a lock.
 type Pager struct {
-	f        *os.File
-	numPages uint32
+	f              *os.File
+	numPages       uint32
+	recoveredBytes int64 // bytes cut off a partial last page by Open
 }
 
 // Open opens the page file at path, creating it if it does not exist.
 // A new file gets its header page written and synced; an existing file
 // must have a valid header page.
+//
+// If the file ends with a partial page, Open cuts it off. Only Allocate
+// (and header creation) ever grows the file, so a partial page is an
+// allocation that was interrupted before it returned: no caller ever got
+// that page ID, and nothing is lost by removing it. RecoveredBytes reports
+// how much was cut.
 //
 // Unlike the log, the file is opened WITHOUT O_APPEND: pages are written
 // at their own offsets, anywhere in the file.
@@ -87,24 +114,7 @@ func Open(path string) (*Pager, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	size := info.Size()
-	if size%PageSize != 0 {
-		f.Close()
-		return nil, fmt.Errorf("open %s: %w (%d bytes, %d past the last whole page)",
-			path, ErrPartialPage, size, size%PageSize)
-	}
-	p := &Pager{f: f, numPages: uint32(size / PageSize)}
-
-	if p.numPages == 0 {
-		err = p.writeHeader()
-	} else {
-		err = p.checkHeader()
-	}
+	p, err := open(f)
 	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
@@ -112,9 +122,62 @@ func Open(path string) (*Pager, error) {
 	return p, nil
 }
 
-// encodeHeader builds the header page.
-func encodeHeader() []byte {
+func open(f *os.File) (*Pager, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	p := &Pager{f: f, numPages: uint32(size / PageSize)}
+
+	if partial := size % PageSize; partial != 0 {
+		if err := f.Truncate(size - partial); err != nil {
+			return nil, err
+		}
+		if err := f.Sync(); err != nil {
+			return nil, err
+		}
+		p.recoveredBytes = partial
+	}
+
+	if p.numPages == 0 {
+		err = p.writeHeader()
+	} else {
+		err = p.checkHeader()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// RecoveredBytes reports how many bytes of a partial last page Open cut
+// off, or 0 if the file was clean.
+func (p *Pager) RecoveredBytes() int64 {
+	return p.recoveredBytes
+}
+
+// seal returns a full page: the usable bytes followed by their CRC.
+func seal(usable []byte) []byte {
 	buf := make([]byte, PageSize)
+	copy(buf, usable)
+	binary.BigEndian.PutUint32(buf[UsableSize:], crc32.Checksum(buf[:UsableSize], crcTable))
+	return buf
+}
+
+// verify checks a full page's CRC and returns its usable bytes.
+func verify(id PageID, buf []byte) ([]byte, error) {
+	stored := binary.BigEndian.Uint32(buf[UsableSize:])
+	computed := crc32.Checksum(buf[:UsableSize], crcTable)
+	if stored != computed {
+		return nil, fmt.Errorf("page %d: %w: stored %08x, computed %08x", id, ErrChecksum, stored, computed)
+	}
+	return buf[:UsableSize], nil
+}
+
+// encodeHeader builds the usable bytes of the header page.
+func encodeHeader() []byte {
+	buf := make([]byte, UsableSize)
 	copy(buf[0:8], fileMagic)
 	binary.BigEndian.PutUint32(buf[8:12], fileVersion)
 	binary.BigEndian.PutUint32(buf[12:16], PageSize)
@@ -124,7 +187,7 @@ func encodeHeader() []byte {
 // writeHeader turns a brand-new empty file into a one-page file holding
 // the header page, and makes sure it is on disk.
 func (p *Pager) writeHeader() error {
-	if _, err := p.f.WriteAt(encodeHeader(), 0); err != nil {
+	if _, err := p.f.WriteAt(seal(encodeHeader()), 0); err != nil {
 		return err
 	}
 	p.numPages = 1
@@ -132,13 +195,21 @@ func (p *Pager) writeHeader() error {
 }
 
 // checkHeader validates page 0 of an existing file.
+//
+// The magic is checked before the checksum, so that opening some
+// unrelated file says "not an ocky page file" rather than "checksum
+// mismatch".
 func (p *Pager) checkHeader() error {
-	buf, err := p.ReadPage(HeaderPage)
+	raw, err := p.readRaw(HeaderPage)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(buf[0:8], []byte(fileMagic)) {
-		return fmt.Errorf("%w: first bytes are %q", ErrNotPageFile, buf[0:8])
+	if !bytes.Equal(raw[0:8], []byte(fileMagic)) {
+		return fmt.Errorf("%w: first bytes are %q", ErrNotPageFile, raw[0:8])
+	}
+	buf, err := verify(HeaderPage, raw)
+	if err != nil {
+		return err
 	}
 	if v := binary.BigEndian.Uint32(buf[8:12]); v != fileVersion {
 		return fmt.Errorf("%w: file is version %d, this build reads version %d", ErrUnsupportedVersion, v, fileVersion)
@@ -160,8 +231,8 @@ func offset(id PageID) int64 {
 	return int64(id) * PageSize
 }
 
-// ReadPage returns a copy of page id.
-func (p *Pager) ReadPage(id PageID) ([]byte, error) {
+// readRaw returns the full page id, checksum included, unverified.
+func (p *Pager) readRaw(id PageID) ([]byte, error) {
 	if uint32(id) >= p.numPages {
 		return nil, fmt.Errorf("read page %d: %w (file has %d pages)", id, ErrPageOutOfRange, p.numPages)
 	}
@@ -175,15 +246,26 @@ func (p *Pager) ReadPage(id PageID) ([]byte, error) {
 	return buf, nil
 }
 
-// WritePage overwrites page id with data, which must be exactly PageSize
-// bytes. The page must already exist; use Allocate to add pages. Page 0
-// is the header page and cannot be written through WritePage.
+// ReadPage returns the UsableSize bytes of page id, after checking the
+// page's CRC.
+func (p *Pager) ReadPage(id PageID) ([]byte, error) {
+	raw, err := p.readRaw(id)
+	if err != nil {
+		return nil, err
+	}
+	return verify(id, raw)
+}
+
+// WritePage overwrites page id with data, which must be exactly
+// UsableSize bytes; the pager appends the checksum. The page must already
+// exist; use Allocate to add pages. Page 0 is the header page and cannot
+// be written through WritePage.
 //
 // WritePage does not fsync. The caller decides when data must be durable
 // (later, only after the matching WAL record is on disk) and calls Sync.
 func (p *Pager) WritePage(id PageID, data []byte) error {
-	if len(data) != PageSize {
-		return fmt.Errorf("write page %d: %w (got %d bytes)", id, ErrBadPageSize, len(data))
+	if len(data) != UsableSize {
+		return fmt.Errorf("write page %d: %w (got %d bytes, want %d)", id, ErrBadPageSize, len(data), UsableSize)
 	}
 	if id == HeaderPage {
 		return ErrHeaderPage
@@ -191,17 +273,18 @@ func (p *Pager) WritePage(id PageID, data []byte) error {
 	if uint32(id) >= p.numPages {
 		return fmt.Errorf("write page %d: %w (file has %d pages)", id, ErrPageOutOfRange, p.numPages)
 	}
-	if _, err := p.f.WriteAt(data, offset(id)); err != nil {
+	if _, err := p.f.WriteAt(seal(data), offset(id)); err != nil {
 		return fmt.Errorf("write page %d: %w", id, err)
 	}
 	return nil
 }
 
 // Allocate adds a new zero-filled page at the end of the file and
-// returns its ID.
+// returns its ID. The new page carries a valid checksum, so it can be
+// read right away.
 func (p *Pager) Allocate() (PageID, error) {
 	id := PageID(p.numPages)
-	if _, err := p.f.WriteAt(make([]byte, PageSize), offset(id)); err != nil {
+	if _, err := p.f.WriteAt(seal(make([]byte, UsableSize)), offset(id)); err != nil {
 		return 0, fmt.Errorf("allocate page %d: %w", id, err)
 	}
 	p.numPages++

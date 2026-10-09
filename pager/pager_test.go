@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,9 +20,9 @@ func openTemp(t *testing.T) (*Pager, string) {
 	return p, path
 }
 
-// page returns a full page filled with byte b.
+// page returns one page of usable bytes, all set to b.
 func page(b byte) []byte {
-	return bytes.Repeat([]byte{b}, PageSize)
+	return bytes.Repeat([]byte{b}, UsableSize)
 }
 
 func TestNewFileHasHeaderPage(t *testing.T) {
@@ -104,7 +105,9 @@ func TestPageOffsets(t *testing.T) {
 	p.Close()
 
 	raw, _ := os.ReadFile(path)
-	if raw[2*PageSize] != 'z' || raw[2*PageSize-1] != 0 {
+	// Page 2's data starts exactly at 2 × 4096; the last usable byte of
+	// page 1 (just before page 1's checksum) is still zero.
+	if raw[2*PageSize] != 'z' || raw[2*PageSize-checksumSize-1] != 0 {
 		t.Fatalf("page 2 is not at byte %d", 2*PageSize)
 	}
 }
@@ -167,12 +170,91 @@ func TestHeaderPageIsProtected(t *testing.T) {
 	}
 }
 
-func TestPartialPageFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pages.db")
-	os.WriteFile(path, append(encodeHeader(), make([]byte, 100)...), 0o644) // header + 100 stray bytes
+// TestPartialPageRecovered: a crash during Allocate leaves part of a page
+// at the end. Open cuts it off; the page was never handed out.
+func TestPartialPageRecovered(t *testing.T) {
+	p, path := openTemp(t)
+	p.Allocate()
+	p.WritePage(1, page('k'))
+	p.Sync()
+	p.Close()
+	f, _ := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	f.Write(make([]byte, 100)) // 100 bytes of an unfinished page 2
+	f.Close()
 
-	if _, err := Open(path); !errors.Is(err, ErrPartialPage) {
-		t.Fatalf("err = %v, want ErrPartialPage", err)
+	p, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer p.Close()
+	if p.RecoveredBytes() != 100 || p.NumPages() != 2 {
+		t.Fatalf("recovered %d bytes, %d pages; want 100 bytes, 2 pages", p.RecoveredBytes(), p.NumPages())
+	}
+	if info, _ := os.Stat(path); info.Size() != 2*PageSize {
+		t.Fatalf("file size = %d, want %d", info.Size(), 2*PageSize)
+	}
+	if got, err := p.ReadPage(1); err != nil || got[0] != 'k' {
+		t.Fatalf("page 1 lost: %v", err)
+	}
+}
+
+// TestTornHeaderRecovered: a crash while creating the file leaves less
+// than one page. Nothing was ever stored, so start a fresh file.
+func TestTornHeaderRecovered(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pages.db")
+	os.WriteFile(path, []byte("OCKYPA"), 0o644)
+
+	p, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer p.Close()
+	if p.RecoveredBytes() != 6 || p.NumPages() != 1 {
+		t.Fatalf("recovered %d bytes, %d pages; want 6 bytes, 1 page", p.RecoveredBytes(), p.NumPages())
+	}
+}
+
+// TestChecksumStored checks the last 4 bytes of a page on disk are the
+// CRC32-C of the other 4092.
+func TestChecksumStored(t *testing.T) {
+	p, path := openTemp(t)
+	p.Allocate()
+	p.WritePage(1, page('q'))
+	p.Sync()
+	p.Close()
+
+	raw, _ := os.ReadFile(path)
+	pg := raw[PageSize : 2*PageSize]
+	want := crc32.Checksum(pg[:UsableSize], crcTable)
+	if got := binary.BigEndian.Uint32(pg[UsableSize:]); got != want {
+		t.Fatalf("stored crc %08x, want %08x", got, want)
+	}
+}
+
+// TestChecksumDetectsDamage flips one byte of a data page on disk.
+func TestChecksumDetectsDamage(t *testing.T) {
+	p, path := openTemp(t)
+	p.Allocate()
+	p.Allocate()
+	p.WritePage(1, page('a'))
+	p.WritePage(2, page('b'))
+	p.Sync()
+	p.Close()
+
+	f, _ := os.OpenFile(path, os.O_WRONLY, 0)
+	f.WriteAt([]byte{'X'}, PageSize+1000) // inside page 1
+	f.Close()
+
+	p, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.ReadPage(1); !errors.Is(err, ErrChecksum) {
+		t.Fatalf("ReadPage(1): err = %v, want ErrChecksum", err)
+	}
+	if _, err := p.ReadPage(2); err != nil {
+		t.Fatalf("ReadPage(2) should be unaffected: %v", err)
 	}
 }
 
@@ -183,6 +265,8 @@ func TestBadHeader(t *testing.T) {
 	binary.BigEndian.PutUint32(withPageSize[12:16], 8192)
 	logFile := make([]byte, PageSize)
 	copy(logFile, "OCKY\x00\x00\x00\x01") // an ocky log file, not a page file
+	damaged := seal(encodeHeader())
+	damaged[100] = 0xFF // valid magic, bad checksum
 
 	cases := []struct {
 		name    string
@@ -191,8 +275,9 @@ func TestBadHeader(t *testing.T) {
 	}{
 		{"zeros", make([]byte, PageSize), ErrNotPageFile},
 		{"log file", logFile, ErrNotPageFile},
-		{"future version", withVersion, ErrUnsupportedVersion},
-		{"8 KB pages", withPageSize, ErrPageSizeMismatch},
+		{"damaged header", damaged, ErrChecksum},
+		{"future version", seal(withVersion), ErrUnsupportedVersion},
+		{"8 KB pages", seal(withPageSize), ErrPageSizeMismatch},
 	}
 	for _, c := range cases {
 		path := filepath.Join(t.TempDir(), "pages.db")

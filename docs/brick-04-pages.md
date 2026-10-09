@@ -7,7 +7,7 @@
 1. Why pages exist ✅
 2. The pager: read and write page N of a file ✅
 3. Page 0, the file header page: magic, version, page size ✅
-4. Page checksums
+4. Page checksums ✅
 5. The slotted page: fitting variable-size records into a fixed-size page
 6. A page-dump tool, README, push
 
@@ -250,3 +250,58 @@ offset 16… zeros                  reserved: root page ID, free list, ...
 
 In brick 5 they meet: `ocky.db` becomes the page file (B+ tree) and the log
 becomes the WAL next to it, like SQLite's `mydb` + `mydb-wal`.
+
+## Page checksums
+
+Every page ends with a CRC32-C of its other 4092 bytes:
+
+```
+┌──────────────────────────────────┬───────┐
+│        usable bytes (4092)       │ crc32 │
+└──────────────────────────────────┴───────┘
+```
+
+- **Callers only see the 4092 usable bytes** (`pager.UsableSize`).
+  `WritePage` takes 4092 bytes and appends the CRC (`seal`); `ReadPage`
+  verifies it and returns 4092 bytes (`verify`). Callers cannot forget the
+  checksum or overwrite it.
+- **A damaged page** gives `ErrChecksum` with the page number. Other pages
+  stay readable: damage is contained to one page, unlike the log, where one
+  bad record blocks everything after it.
+- **`Allocate`** writes a sealed zero page, so a new page is immediately
+  readable. (A raw zero page would fail its check: the CRC of 4092 zeros is
+  not zero.)
+- **The header page is checksummed too.** `checkHeader` checks the magic
+  *before* the checksum, so opening an unrelated file says "not an ocky page
+  file", not "checksum mismatch".
+- Same algorithm as the log. Turso's optional page checksums use XXH3-64 in
+  the last 8 bytes; Postgres stores a 16-bit checksum in its page header.
+
+The format version stays 1: the checksum-less layout from step 3 never left
+this branch, so no real file has it.
+
+### Detection is not repair
+
+A checksum tells us page 7 is torn; it cannot bring the old or new contents
+back. Repair needs a full copy of the page somewhere else: the WAL (see
+"Why in-place updates need the WAL" above). That is brick 5 onwards.
+
+## Partial last page: automatic recovery
+
+Only `Allocate` (and header creation) ever grows the file; `WritePage` only
+overwrites existing pages. So a file that is not a whole number of pages can
+only mean an `Allocate` was interrupted by a crash before it returned. No
+caller ever received that page ID, so cutting the partial page off loses
+nothing, the same reasoning as the torn log tail in brick 3.
+
+`Open` truncates to the last whole page, fsyncs, and reports the dropped
+byte count through `RecoveredBytes()`. A file smaller than one page (crash
+while creating the header) is truncated to zero and gets a fresh header.
+
+| Test | Proves |
+|---|---|
+| `TestChecksumStored` | the last 4 bytes on disk are the CRC32-C of the other 4092 |
+| `TestChecksumDetectsDamage` | one flipped byte in page 1 → `ErrChecksum`; page 2 still reads fine |
+| `TestPartialPageRecovered` | 100 stray bytes after page 1 are cut off; page 1 intact |
+| `TestTornHeaderRecovered` | a 6-byte file becomes a fresh 1-page file |
+| `TestBadHeader` (damaged header case) | valid magic but bad CRC → `ErrChecksum` |
