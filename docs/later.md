@@ -68,3 +68,10 @@ oversized records are refused.
 page buffer saves the copy, but the caller must not keep it after the
 buffer changes. Worth it once a buffer pool (brick 6) holds pages and
 profiling shows the copies matter.
+
+## Smarter hole reuse in pages
+
+`Insert` compacts the whole page when the gap is too small. SQLite-style
+alternatives: a free list of holes inside the page, reusing one that fits
+before compacting; dropping trailing empty slots so the slot array shrinks.
+Measure before bothering.

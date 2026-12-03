@@ -26,8 +26,10 @@ real pages, so the old WAL can be discarded. (Brick 2, later)
 **Coarse-grained (global) lock**: one lock for the whole database.
 (Brick 1)
 
-**Compaction**: rewriting a log to drop overwritten and deleted values.
-(Brick 2, postponed)
+**Compaction**: rewriting stored data to squeeze out dead space. For a
+log: drop overwritten and deleted values (Brick 2, postponed). For a
+slotted page: slide live records together so the holes join the free gap
+(Brick 4).
 
 **Copy-on-write (CoW) B+ tree**: a B+ tree that never overwrites pages;
 a change writes new copies of the page and every page above it, then
@@ -49,8 +51,15 @@ scratch area first, then to its real place. (Brick 4)
 **Durability**: once a write is confirmed, it survives crashes. Achieved
 with fsync. (Brick 2)
 
+**Empty slot**: a slot set to `(0, 0)` after its record is deleted. It
+stays so other slot numbers do not shift; a later insert reuses it.
+(Brick 4)
+
 **EOF**: end of file. In Go, signalled by the `io.EOF` error value.
 (Brick 2)
+
+**Fragmentation**: free space split into pieces too small to use, though
+their total would be enough. (Brick 4)
 
 **Free space map**: a small structure listing how much room each page has,
 so inserts find a page without checking them all. Postgres. (Brick 4)
@@ -68,6 +77,9 @@ index can answer the question. (Brick 4)
 
 **Heap (table)**: records stored in no particular order, each in any page
 with room. Postgres tables. Unrelated to the heap data structure. (Brick 4)
+
+**Hole**: bytes in a page's record area left behind by a deleted record.
+(Brick 4)
 
 **Length prefix**: storing a field's length before its bytes, so readers
 count instead of searching for separators. (Brick 2)

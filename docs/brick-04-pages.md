@@ -9,7 +9,7 @@
 3. Page 0, the file header page: magic, version, page size ✅
 4. Page checksums ✅
 5. The slotted page: insert and read variable-size records in one page ✅
-6. Delete records and compact the page
+6. Delete records and compact the page ✅
 7. A page-dump tool, README, push
 
 Brick 4 builds infrastructure **next to** the current store. The log-based
@@ -450,4 +450,89 @@ the front, all data at the back, free space in the middle.
 | `TestWrap` | an initialized page can be reopened from its bytes |
 | `TestWrapRejectsBadPages` | all-zero page, slot pointing past the end, absurd slot count → `ErrCorrupt` |
 | `TestThroughPager` | write a slotted page through the pager, reopen the file, both records are there |
+
+## Delete and compact
+
+`Delete(i)` sets slot i to `(0, 0)`, an **empty slot**, and leaves the
+record's bytes where they were: a **hole**. Offset 0 is the page header, so
+no live record can have it, which makes `(0, 0)` a safe marker.
+
+The slot itself stays. Removing it would shift every later slot down by one
+and change their record IDs. A later `Insert` reuses the first empty slot.
+
+### Why close the holes?
+
+`Insert` writes only into the **gap** between the slots and `freeEnd`. A hole
+sits among the records, where `Insert` never looks:
+
+```
+full page:
+[hdr|s0 s1 s2|        |  C (100)  |  B (100)  |  A (100) ]
+                gap=0
+
+Delete(1), B gone:
+[hdr|s0 s1 s2|        |  C (100)  |///hole///|  A (100) ]
+                gap=0               100 bytes free, but not in the gap
+
+Insert(50 bytes) → would fail, though 100 bytes are free
+```
+
+| Option | Result |
+|---|---|
+| Keep holes | correct, but the space is lost; pages fill with dead bytes, the file grows |
+| Reuse holes directly (list of holes) | works, but holes get chopped small: a 30-byte and a 20-byte hole cannot take a 40-byte record (**fragmentation**) |
+| **Compact** | slide records together; all free bytes become one gap again |
+
+It is not mainly about RAM: the page is the same 4 KB on disk and in memory.
+Wasted bytes mean more pages, so more disk, more reads per scan, and fewer
+useful records per cached page.
+
+### Compaction is lazy
+
+`Compact` does not run on every delete. `Insert` calls it only when the
+record does not fit in the gap but does fit in gap + holes. Most deletes
+cost nothing extra.
+
+`Compact` copies every live record, in slot order, to the end of the page
+(slot 0 at the very end, as after fresh inserts), updates each slot's
+offset, and zeroes the freed bytes so deleted data does not linger in the
+file. Slot numbers never change: this is the payoff of the slot
+indirection.
+
+After deleting `alice=rome` from the example and compacting:
+
+```
+00 02 | 0F F3 | 00 00 00 00 | 0F F3 00 09 | 00 00 ... | bob=paris
+count   freeEnd  slot 0        slot 1                    4083..4092
+=2      =4083    empty         (4083, 9)
+```
+
+`FreeSpace` now counts gap + holes, the bytes an `Insert` can really use.
+A record of n bytes needs n of them, plus 4 for a new slot unless an empty
+slot is reused.
+
+### Real databases
+
+- **SQLite** keeps a linked list of holes ("freeblocks") inside the page,
+  reuses one when a record fits, and defragments the page when none does.
+- **Postgres** marks deleted rows dead and prunes and compacts a page when
+  it needs room (and in `VACUUM`).
+
+### Reusing a slot reuses a record ID
+
+After `Delete(5)` and an `Insert`, (page, 5) names a different record. Fine
+for ocky: the B+ tree will update its own entries when it deletes. Postgres
+is careful here: it only reuses a slot after `VACUUM` has removed every
+index entry pointing to it, or an index could lead to the wrong row.
+
+### Tests
+
+| Test | Proves |
+|---|---|
+| `TestDelete` | deleted slot → `ErrDeleted`; others keep their numbers; slot count stays; free space grows by the record's size; double delete → `ErrDeleted`, missing slot → `ErrBadSlot` |
+| `TestCompactExactBytes` | the exact bytes above; the freed bytes are all zero |
+| `TestInsertReusesEmptySlot` | insert after a delete takes slot 0 again, slot count stays 2 |
+| `TestInsertCompactsWhenNeeded` | the full-page example: 50-byte insert into a 100-byte hole compacts, gets slot 5, every other record intact |
+| `TestPageFullCountsHoles` | with a 100-byte hole, 101 bytes → `ErrPageFull`, 100 bytes fit |
+| `TestWrapAcceptsEmptySlot` | a page with an empty slot reopens; slot `(0, 5)` → `ErrCorrupt` |
 

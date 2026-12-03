@@ -200,3 +200,169 @@ func TestThroughPager(t *testing.T) {
 		}
 	}
 }
+
+func TestDelete(t *testing.T) {
+	p := newPage()
+	p.Insert([]byte("alice=rome"))
+	p.Insert([]byte("bob=paris"))
+	p.Insert([]byte("carol=oslo"))
+	before := p.FreeSpace()
+
+	if err := p.Delete(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Get(1); !errors.Is(err, ErrDeleted) {
+		t.Fatalf("Get(1) after delete: err = %v, want ErrDeleted", err)
+	}
+	// The other records keep their slot numbers.
+	for i, want := range map[int]string{0: "alice=rome", 2: "carol=oslo"} {
+		if got, err := p.Get(i); err != nil || string(got) != want {
+			t.Fatalf("Get(%d) = %q, %v; want %q", i, got, err, want)
+		}
+	}
+	// The slot stays; the record's 9 bytes become reusable.
+	if p.NumSlots() != 3 {
+		t.Fatalf("NumSlots = %d, want 3", p.NumSlots())
+	}
+	if p.FreeSpace() != before+9 {
+		t.Fatalf("FreeSpace = %d, want %d", p.FreeSpace(), before+9)
+	}
+	if err := p.Delete(1); !errors.Is(err, ErrDeleted) {
+		t.Fatalf("second Delete(1): err = %v, want ErrDeleted", err)
+	}
+	if err := p.Delete(3); !errors.Is(err, ErrBadSlot) {
+		t.Fatalf("Delete(3): err = %v, want ErrBadSlot", err)
+	}
+}
+
+// TestCompactExactBytes: delete alice from the notes example and compact.
+// bob slides to the end of the page; slot 1 still finds it.
+func TestCompactExactBytes(t *testing.T) {
+	buf := make([]byte, pager.UsableSize)
+	p := Init(buf)
+	p.Insert([]byte("alice=rome")) // slot 0: 4082..4092
+	p.Insert([]byte("bob=paris"))  // slot 1: 4073..4082
+	p.Delete(0)
+	p.Compact()
+
+	wantHead := []byte{
+		0x00, 0x02, // numSlots = 2: the empty slot stays
+		0x0F, 0xF3, // freeEnd  = 4083
+		0x00, 0x00, 0x00, 0x00, // slot 0 = empty
+		0x0F, 0xF3, 0x00, 0x09, // slot 1 = (4083, 9)
+	}
+	if !bytes.Equal(buf[:12], wantHead) {
+		t.Fatalf("header + slots = % x\nwant             % x", buf[:12], wantHead)
+	}
+	if string(buf[4083:]) != "bob=paris" {
+		t.Fatalf("record area = %q", buf[4083:])
+	}
+	// The old bytes are zeroed: nothing of alice is left in the page.
+	if !bytes.Equal(buf[12:4083], make([]byte, 4083-12)) {
+		t.Fatal("freed bytes were not zeroed")
+	}
+	if got, _ := p.Get(1); string(got) != "bob=paris" {
+		t.Fatalf("Get(1) = %q", got)
+	}
+}
+
+func TestInsertReusesEmptySlot(t *testing.T) {
+	p := newPage()
+	p.Insert([]byte("alice"))
+	p.Insert([]byte("bob"))
+	p.Delete(0)
+
+	slot, err := p.Insert([]byte("carol"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slot != 0 || p.NumSlots() != 2 {
+		t.Fatalf("Insert = slot %d with %d slots, want slot 0 with 2 slots", slot, p.NumSlots())
+	}
+	if got, _ := p.Get(0); string(got) != "carol" {
+		t.Fatalf("Get(0) = %q, want carol", got)
+	}
+}
+
+// fullPage returns a page with 40 records and no free bytes: 39 of 100
+// bytes ('a', 'b', ...) and one of 28.
+func fullPage(t *testing.T) Page {
+	t.Helper()
+	p := newPage()
+	for i := range 39 {
+		p.Insert(bytes.Repeat([]byte{'a' + byte(i%26)}, 100))
+	}
+	p.Insert(make([]byte, 28))
+	if p.FreeSpace() != 0 {
+		t.Fatalf("setup: FreeSpace = %d, want 0", p.FreeSpace())
+	}
+	return p
+}
+
+// TestInsertCompactsWhenNeeded is the example from the notes: a full page,
+// one 100-byte record deleted in the middle, then a 50-byte insert. The gap
+// is 0, so Insert must compact to use the hole.
+func TestInsertCompactsWhenNeeded(t *testing.T) {
+	p := fullPage(t)
+	p.Delete(5)
+	if p.gap() != 0 || p.FreeSpace() != 100 {
+		t.Fatalf("gap %d, free %d; want 0 and 100", p.gap(), p.FreeSpace())
+	}
+
+	slot, err := p.Insert(bytes.Repeat([]byte{'Z'}, 50))
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if slot != 5 {
+		t.Fatalf("Insert = slot %d, want 5 (the empty slot)", slot)
+	}
+	if p.FreeSpace() != 50 {
+		t.Fatalf("FreeSpace = %d, want 50", p.FreeSpace())
+	}
+	// Every record survived the move under its old slot number.
+	for i := range 39 {
+		want := bytes.Repeat([]byte{'a' + byte(i%26)}, 100)
+		if i == 5 {
+			want = bytes.Repeat([]byte{'Z'}, 50)
+		}
+		if got, _ := p.Get(i); !bytes.Equal(got, want) {
+			t.Fatalf("slot %d changed after compaction", i)
+		}
+	}
+}
+
+// TestPageFullCountsHoles: holes count, but only as many bytes as they hold.
+func TestPageFullCountsHoles(t *testing.T) {
+	p := fullPage(t)
+	p.Delete(5) // 100 bytes free, slot 5 reusable
+
+	if _, err := p.Insert(make([]byte, 101)); !errors.Is(err, ErrPageFull) {
+		t.Fatalf("101 bytes: err = %v, want ErrPageFull", err)
+	}
+	if _, err := p.Insert(make([]byte, 100)); err != nil {
+		t.Fatalf("100 bytes: %v", err)
+	}
+}
+
+func TestWrapAcceptsEmptySlot(t *testing.T) {
+	buf := make([]byte, pager.UsableSize)
+	p := Init(buf)
+	p.Insert([]byte("alice"))
+	p.Insert([]byte("bob"))
+	p.Delete(0)
+
+	w, err := Wrap(buf)
+	if err != nil {
+		t.Fatalf("Wrap: %v", err)
+	}
+	if _, err := w.Get(0); !errors.Is(err, ErrDeleted) {
+		t.Fatalf("Get(0): err = %v, want ErrDeleted", err)
+	}
+
+	// Offset 0 with a nonzero length is not an empty slot: it points into
+	// the header.
+	buf[6], buf[7] = 0x00, 0x05 // slot 0 = (0, 5)
+	if _, err := Wrap(buf); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("slot (0, 5): err = %v, want ErrCorrupt", err)
+	}
+}
