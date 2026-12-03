@@ -61,6 +61,45 @@ instead of being silently loaded. On startup:
 
 Files written before brick 3 (no header, no checksums) are not readable.
 
+## Pages (brick 4, not used by the shell yet)
+
+Brick 4 builds the next storage layer next to the log. The shell above
+still uses the log; brick 5 switches over.
+
+- `pager/`: the file is an array of 4 KB pages. Page N is at byte N × 4096;
+  page 0 is a header (`OCKYPAGE`, version, page size); every page ends with
+  a CRC32-C.
+- `page/`: a slotted page fits variable-size records into one page and
+  numbers them. A record's address is (page, slot).
+
+```
+┌────────┬──────────────────┬─────── free ───────┬──────────┬──────────┐
+│ header │ slot0 slot1 ...→ │                    │ ←record1 │ record0  │
+└────────┴──────────────────┴────────────────────┴──────────┴──────────┘
+ numSlots, freeEnd   (offset, length) each        records grow from the end
+```
+
+Look inside a page file with `ockypage`:
+
+```sh
+go run ./cmd/ockypage demo demo.db   # create a sample file
+go run ./cmd/ockypage demo.db        # one line per page
+go run ./cmd/ockypage demo.db 2      # slots and records of page 2
+```
+
+```
+page 2 (file bytes 8192..12288)
+  header:  numSlots=3  freeEnd=4062
+  slots:   bytes 4..16
+  gap:     bytes 16..4062 (4046 bytes)
+  records: bytes 4062..4092
+  free:    4056 bytes = gap 4046 + holes 10
+  slot  offset  length  record
+     0    4083       9  "dave=lima"
+     1       -       -  (empty)
+     2    4062      11  "frank=quito"
+```
+
 ## Test
 
 ```sh
@@ -72,7 +111,7 @@ go test -race ./...
 - [x] 1. In-memory key-value store + shell
 - [x] 2. Persistence (append-only log)
 - [x] 3. Crash safety (checksums, recovery)
-- [ ] 4. Pages (fixed-size disk blocks)
+- [x] 4. Pages (fixed-size disk blocks, slotted pages)
 - [ ] 5. B+ tree on pages
 - [ ] 6. Buffer pool
 - [ ] 7. Transactions

@@ -1,6 +1,6 @@
 # Brick 4: Pages
 
-**Branch:** `Brick4` · **Code:** `pager/pager.go`, `page/page.go` · **Status:** in progress
+**Branch:** `Brick4` · **Code:** `pager/pager.go`, `page/page.go`, `cmd/ockypage/main.go` · **Status:** done
 
 ## Plan
 
@@ -10,7 +10,7 @@
 4. Page checksums ✅
 5. The slotted page: insert and read variable-size records in one page ✅
 6. Delete records and compact the page ✅
-7. A page-dump tool, README, push
+7. A page-dump tool, README, push ✅
 
 Brick 4 builds infrastructure **next to** the current store. The log-based
 `Store` keeps working. Brick 5 builds the B+ tree on pages; after that the
@@ -511,6 +511,36 @@ count   freeEnd  slot 0        slot 1                    4083..4092
 A record of n bytes needs n of them, plus 4 for a new slot unless an empty
 slot is reused.
 
+### How `Compact` moves the records
+
+It does **not** create a new page in the file. It uses a 4 KB scratch
+buffer in RAM for a moment:
+
+```go
+tmp := make([]byte, 4092)        // 1. scratch buffer, all zeros
+off := 4092
+for each live slot, in slot order:
+    off -= length
+    copy(tmp[off:], record)      // 2. record to its new spot in tmp
+    setSlot(i, off, length)      // 3. update the slot in the real page
+clear(page[slotsEnd:off])        // 4. zero the real page's free area
+copy(page[off:], tmp[off:])      // 5. packed records back into the real page
+setFreeEnd(off)
+```
+
+Same page ID, same slot positions, same slot numbers; only the offsets in
+the slots and the record bytes move. Nothing goes to disk: `Compact` only
+rearranges the buffer, and the file changes when the caller does
+`WritePage`.
+
+**Why the scratch buffer?** Records are not always in offset order: slot
+reuse can put slot 0's record *in front of* slot 2's. Packing in place,
+slot by slot, moving slot 0 to the end would overwrite slot 2's record
+before it has been moved. Reading every record from the untouched original
+avoids that. In-place compaction is possible (move records in offset
+order, from the end) but trickier; SQLite also defragments through a
+temporary copy of the page.
+
 ### Real databases
 
 - **SQLite** keeps a linked list of holes ("freeblocks") inside the page,
@@ -536,3 +566,58 @@ index entry pointing to it, or an index could lead to the wrong row.
 | `TestPageFullCountsHoles` | with a 100-byte hole, 101 bytes → `ErrPageFull`, 100 bytes fit |
 | `TestWrapAcceptsEmptySlot` | a page with an empty slot reopens; slot `(0, 5)` → `ErrCorrupt` |
 
+## Looking inside: `ockypage`
+
+`cmd/ockypage` is a dump tool for page files, like `xxd` for the log in
+brick 2 but aware of the page layout.
+
+```sh
+go run ./cmd/ockypage demo demo.db   # create a sample file (refuses to overwrite)
+go run ./cmd/ockypage demo.db        # one line per page
+go run ./cmd/ockypage demo.db 2      # header, gap, holes, slots, records of page 2
+```
+
+The demo file:
+
+| Page | Contents | Shows |
+|---|---|---|
+| 0 | file header | magic, version, page size |
+| 1 | alice, bob, carol | records growing from the end, slot 0 at 4082 |
+| 2 | dave, erin, frank, then erin deleted | an empty slot and a 10-byte hole |
+| 3 | as page 2, then `gus=bern` inserted | slot 1 reused; erin's hole **still there**: gus fit in the gap, so no compaction (lazy) |
+| 4 | allocated, never initialized | all zeros, not a slotted page |
+
+The tool never changes records, but it opens files through the pager, so
+the usual recovery applies: a partial last page is cut off (with a
+warning). `list` and `show` refuse a missing file instead of creating it
+(`pager.Open` creates files, which a tool for looking must not do).
+
+### Experiments
+
+1. `ockypage demo.db 3`: find erin's hole. The record area is 4054..4092,
+   38 bytes, holding 9 + 8 + 11 = 28 live bytes.
+2. Copy the file and flip a byte inside page 1:
+   `cp demo.db exp.db; printf 'X' | dd of=exp.db bs=1 seek=5000 conv=notrunc`.
+   Listing `exp.db` shows `page checksum mismatch` for page 1; the other
+   pages are fine.
+3. Cut `exp.db` mid-page (`truncate -s 18000 exp.db`) and list it: the tool
+   warns `cut off 1616 bytes of a partial last page`, and page 4 is gone.
+
+## What brick 4 built
+
+```
+cmd/ockypage   look inside a page file
+page/          records inside one page: Insert, Get, Delete, Compact  → (page, slot)
+pager/         page N of a file: ReadPage, WritePage, Allocate, Sync  → page ID
+file           4 KB pages, page 0 = header, CRC at the end of each
+```
+
+Still missing, and coming in brick 5:
+
+- **Which page holds key `alice`?** Nothing answers that yet. The B+ tree
+  does: its nodes are slotted pages, its records are keys (and child page
+  IDs in the inner nodes), kept sorted by key.
+- **Safe overwrites.** `WritePage` can tear a page in a crash; the
+  checksum detects it but cannot repair it. The log returns as the WAL.
+- **The shell still uses the log store.** It switches once the B+ tree
+  works.
