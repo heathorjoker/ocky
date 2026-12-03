@@ -13,6 +13,10 @@ SQLite, InnoDB, Postgres indexes. (Brick 5)
 **Bitcask**: Riak's storage engine; a log-structured store whose in-memory
 map holds file offsets. (Brick 2)
 
+**B-tree**: like a B+ tree, but inner nodes hold values too. Smaller
+fanout, no linked leaves. The name is often used loosely for B+ trees.
+(Brick 5)
+
 **Buffer pool**: a cache of disk pages in RAM, managed by the database
 itself. (Brick 6)
 
@@ -58,6 +62,10 @@ stays so other slot numbers do not shift; a later insert reuses it.
 **EOF**: end of file. In Go, signalled by the `io.EOF` error value.
 (Brick 2)
 
+**Fanout**: how many children an inner node has. ~170 for 4 KB pages with
+small keys; the tree's height grows with log base fanout of its size.
+(Brick 5)
+
 **Fragmentation**: free space split into pieces too small to use, though
 their total would be enough. (Brick 4)
 
@@ -81,8 +89,17 @@ index can answer the question. (Brick 4)
 **Heap (table)**: records stored in no particular order, each in any page
 with room. Postgres tables. Unrelated to the heap data structure. (Brick 4)
 
+**Height (of a tree)**: the number of levels from root to leaves, so the
+number of page reads per lookup. (Brick 5)
+
 **Hole**: bytes in a page's record area left behind by a deleted record.
 (Brick 4)
+
+**Inner node**: a B+ tree node holding separator keys and child page IDs,
+no values. Also called interior or internal node. (Brick 5)
+
+**Leaf**: a bottom node of a B+ tree; holds the actual key → value
+records, sorted, and a link to the next leaf. (Brick 5)
 
 **Length prefix**: storing a field's length before its bytes, so readers
 count instead of searching for separators. (Brick 2)
@@ -124,6 +141,9 @@ new page and the parent gets an entry for it. (Brick 4, built in brick 5)
 **pread / pwrite (`ReadAt` / `WriteAt`)**: read or write at an absolute
 file offset without moving a shared cursor. (Brick 4)
 
+**Range scan**: reading all keys between two bounds in order; in a B+ tree,
+find the first key, then walk the linked leaves. (Brick 5)
+
 **Readahead**: the OS prefetching the next part of a file during sequential
 reads. (Brick 2)
 
@@ -137,6 +157,8 @@ Used by inspection tools so looking never repairs or alters the file.
 **Replay**: reading a log from the start and redoing each change to rebuild
 state. (Brick 2)
 
+**Root**: the top node of a tree; every lookup starts there. (Brick 5)
+
 **Salt**: a random value per log generation, stored in every record so
 leftovers from older generations are recognized. (Brick 3)
 
@@ -145,6 +167,9 @@ back to the records. Created with `CREATE INDEX`. (Brick 4, built later)
 
 **Sector**: the smallest unit a disk writes all-or-nothing (512 B or 4 KB).
 (Brick 4)
+
+**Separator key**: a key in an inner node that divides its children's key
+ranges: keys below it go left, keys from it upward go right. (Brick 5)
 
 **Slot**: a fixed-size `(offset, length)` entry at the front of a slotted
 page saying where one record sits; its number is part of the record ID.
