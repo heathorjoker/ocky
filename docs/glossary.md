@@ -58,6 +58,9 @@ disk. (Brick 2)
 **Full page write**: Postgres logging a page's entire image to the WAL on
 its first change after a checkpoint, to repair torn pages. (Brick 4)
 
+**Full scan**: reading every page to find matching records, used when no
+index can answer the question. (Brick 4)
+
 **Group commit**: batching many writes into one fsync. (Brick 2)
 
 **Length prefix**: storing a field's length before its bytes, so readers
@@ -100,11 +103,17 @@ file offset without moving a shared cursor. (Brick 4)
 **Readahead**: the OS prefetching the next part of a file during sequential
 reads. (Brick 2)
 
+**Record ID (RID, Postgres `ctid`)**: a record's physical address, a
+(page ID, slot number) pair. (Brick 4)
+
 **Replay**: reading a log from the start and redoing each change to rebuild
 state. (Brick 2)
 
 **Salt**: a random value per log generation, stored in every record so
 leftovers from older generations are recognized. (Brick 3)
+
+**Secondary index**: an extra B+ tree sorted by a non-key field, pointing
+back to the records. Created with `CREATE INDEX`. (Brick 4, built later)
 
 **Sector**: the smallest unit a disk writes all-or-nothing (512 B or 4 KB).
 (Brick 4)

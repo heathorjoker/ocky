@@ -141,6 +141,28 @@ How real databases do it:
 
 ocky uses **4 KB**, matching the OS page size and SQLite.
 
+### What pages do and do not give you
+
+Pages let you jump to a **page** by its number (`id × 4096`), nothing more.
+They do not find a record by its content: "which page holds key `alice`?"
+cannot be answered by the pager, so without more structure the only option
+is a **full scan** of every page.
+
+| Layer | Answers | Brick |
+|---|---|---|
+| Pager | page ID → page | 4 |
+| Slotted page | (page, slot) → record | 4, step 5 |
+| B+ tree | key → (page, slot) | 5 |
+| Secondary index | other field (e.g. city) → key | later |
+
+The (page, slot) pair is a **record ID**. Postgres exposes it as `ctid`:
+`SELECT ctid, * FROM t` shows values like `(0,1)`, page 0, slot 1.
+
+The B+ tree keeps keys sorted across pages with a tree of signpost pages
+above them, so a key is found in ~3–4 page reads even among billions.
+Searching by another field needs a **secondary index** (`CREATE INDEX`):
+another B+ tree sorted by that field, pointing back to the records.
+
 ### Where this goes
 
 ```
