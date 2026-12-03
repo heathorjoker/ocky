@@ -287,3 +287,109 @@ func TestBadHeader(t *testing.T) {
 		}
 	}
 }
+
+// fileWithStrayBytes writes a 2-page file (header + page 1 of 'k') and then
+// 100 bytes of an unfinished page 2.
+func fileWithStrayBytes(t *testing.T) string {
+	t.Helper()
+	p, path := openTemp(t)
+	p.Allocate()
+	p.WritePage(1, page('k'))
+	p.Sync()
+	p.Close()
+	f, _ := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	f.Write(make([]byte, 100))
+	f.Close()
+	return path
+}
+
+// TestReadOnlyLeavesStrayBytes: OpenReadOnly reports the partial page but,
+// unlike Open, does not cut it off.
+func TestReadOnlyLeavesStrayBytes(t *testing.T) {
+	path := fileWithStrayBytes(t)
+
+	p, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.StrayBytes() != 100 || p.RecoveredBytes() != 0 || p.NumPages() != 2 {
+		t.Fatalf("stray %d, recovered %d, pages %d; want 100, 0, 2",
+			p.StrayBytes(), p.RecoveredBytes(), p.NumPages())
+	}
+	if got, err := p.ReadPage(1); err != nil || got[0] != 'k' {
+		t.Fatalf("ReadPage(1): %v", err)
+	}
+	p.Close()
+	if info, _ := os.Stat(path); info.Size() != 2*PageSize+100 {
+		t.Fatalf("file size = %d, want %d (unchanged)", info.Size(), 2*PageSize+100)
+	}
+
+	// A normal Open still repairs it.
+	p, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if p.RecoveredBytes() != 100 {
+		t.Fatalf("Open recovered %d bytes, want 100", p.RecoveredBytes())
+	}
+}
+
+func TestReadOnlyRefusesWrites(t *testing.T) {
+	p, path := openTemp(t)
+	p.Allocate()
+	p.Sync()
+	p.Close()
+	before, _ := os.ReadFile(path)
+
+	p, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.WritePage(1, page('x')); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("WritePage: err = %v, want ErrReadOnly", err)
+	}
+	if _, err := p.Allocate(); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Allocate: err = %v, want ErrReadOnly", err)
+	}
+	if err := p.Sync(); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Sync: err = %v, want ErrReadOnly", err)
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(before, after) {
+		t.Fatal("file changed")
+	}
+}
+
+func TestReadOnlyMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nothere.db")
+	if _, err := OpenReadOnly(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("OpenReadOnly created the file")
+	}
+}
+
+// TestReadOnlyTooSmall: Open would start a fresh file; read-only cannot
+// write a header, so it refuses and leaves the bytes alone.
+func TestReadOnlyTooSmall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pages.db")
+	os.WriteFile(path, []byte("OCKYPA"), 0o644)
+
+	if _, err := OpenReadOnly(path); !errors.Is(err, ErrNotPageFile) {
+		t.Fatalf("err = %v, want ErrNotPageFile", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "OCKYPA" {
+		t.Fatalf("file changed to %q", got)
+	}
+}
+
+func TestReadOnlyChecksHeader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pages.db")
+	os.WriteFile(path, make([]byte, PageSize), 0o644)
+	if _, err := OpenReadOnly(path); !errors.Is(err, ErrNotPageFile) {
+		t.Fatalf("err = %v, want ErrNotPageFile", err)
+	}
+}

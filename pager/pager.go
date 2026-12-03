@@ -85,6 +85,9 @@ var (
 	// ErrHeaderPage means a caller tried to overwrite page 0, which only
 	// the pager itself may write.
 	ErrHeaderPage = errors.New("page 0 is the header page")
+
+	// ErrReadOnly means a write on a pager opened with OpenReadOnly.
+	ErrReadOnly = errors.New("pager is read-only")
 )
 
 // Pager reads and writes pages of one file.
@@ -94,7 +97,9 @@ var (
 type Pager struct {
 	f              *os.File
 	numPages       uint32
-	recoveredBytes int64 // bytes cut off a partial last page by Open
+	readOnly       bool
+	recoveredBytes int64 // bytes of a partial last page cut off by Open
+	strayBytes     int64 // bytes of a partial last page left alone by OpenReadOnly
 }
 
 // Open opens the page file at path, creating it if it does not exist.
@@ -114,7 +119,7 @@ func Open(path string) (*Pager, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := open(f)
+	p, err := open(f, false)
 	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
@@ -122,28 +127,56 @@ func Open(path string) (*Pager, error) {
 	return p, nil
 }
 
-func open(f *os.File) (*Pager, error) {
+// OpenReadOnly opens an existing page file for reading only, for tools that
+// look at a file without changing it.
+//
+// The file is opened O_RDONLY, so the operating system itself refuses
+// writes. Nothing is repaired: a partial last page stays in the file and is
+// reported by StrayBytes instead of being cut off. A missing file is an
+// error, not created. WritePage, Allocate and Sync return ErrReadOnly.
+func OpenReadOnly(path string) (*Pager, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	p, err := open(f, true)
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return p, nil
+}
+
+func open(f *os.File, readOnly bool) (*Pager, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	size := info.Size()
-	p := &Pager{f: f, numPages: uint32(size / PageSize)}
+	p := &Pager{f: f, numPages: uint32(size / PageSize), readOnly: readOnly}
 
 	if partial := size % PageSize; partial != 0 {
-		if err := f.Truncate(size - partial); err != nil {
-			return nil, err
+		if readOnly {
+			p.strayBytes = partial // report it, leave the file alone
+		} else {
+			if err := f.Truncate(size - partial); err != nil {
+				return nil, err
+			}
+			if err := f.Sync(); err != nil {
+				return nil, err
+			}
+			p.recoveredBytes = partial
 		}
-		if err := f.Sync(); err != nil {
-			return nil, err
-		}
-		p.recoveredBytes = partial
 	}
 
-	if p.numPages == 0 {
-		err = p.writeHeader()
-	} else {
+	switch {
+	case p.numPages > 0:
 		err = p.checkHeader()
+	case readOnly:
+		// A new file gets its header written, but read-only cannot write.
+		err = fmt.Errorf("%w: file is %d bytes, smaller than one page", ErrNotPageFile, size)
+	default:
+		err = p.writeHeader()
 	}
 	if err != nil {
 		return nil, err
@@ -155,6 +188,13 @@ func open(f *os.File) (*Pager, error) {
 // off, or 0 if the file was clean.
 func (p *Pager) RecoveredBytes() int64 {
 	return p.recoveredBytes
+}
+
+// StrayBytes reports how many bytes of a partial last page OpenReadOnly
+// found and left in the file, or 0 if the file was clean. Open would cut
+// them off.
+func (p *Pager) StrayBytes() int64 {
+	return p.strayBytes
 }
 
 // seal returns a full page: the usable bytes followed by their CRC.
@@ -264,6 +304,9 @@ func (p *Pager) ReadPage(id PageID) ([]byte, error) {
 // WritePage does not fsync. The caller decides when data must be durable
 // (later, only after the matching WAL record is on disk) and calls Sync.
 func (p *Pager) WritePage(id PageID, data []byte) error {
+	if p.readOnly {
+		return ErrReadOnly
+	}
 	if len(data) != UsableSize {
 		return fmt.Errorf("write page %d: %w (got %d bytes, want %d)", id, ErrBadPageSize, len(data), UsableSize)
 	}
@@ -283,6 +326,9 @@ func (p *Pager) WritePage(id PageID, data []byte) error {
 // returns its ID. The new page carries a valid checksum, so it can be
 // read right away.
 func (p *Pager) Allocate() (PageID, error) {
+	if p.readOnly {
+		return 0, ErrReadOnly
+	}
 	id := PageID(p.numPages)
 	if _, err := p.f.WriteAt(seal(make([]byte, UsableSize)), offset(id)); err != nil {
 		return 0, fmt.Errorf("allocate page %d: %w", id, err)
@@ -293,6 +339,9 @@ func (p *Pager) Allocate() (PageID, error) {
 
 // Sync forces all written pages to disk.
 func (p *Pager) Sync() error {
+	if p.readOnly {
+		return ErrReadOnly
+	}
 	return p.f.Sync()
 }
 

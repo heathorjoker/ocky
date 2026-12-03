@@ -64,6 +64,9 @@ their total would be enough. (Brick 4)
 **Free space map**: a small structure listing how much room each page has,
 so inserts find a page without checking them all. Postgres. (Brick 4)
 
+**fsck**: file system check. `fsck -n` only reports problems; plain
+`fsck` repairs them. The model for looking vs repairing. (Brick 4)
+
 **fsync**: system call that waits until written bytes are physically on
 disk. (Brick 2)
 
@@ -123,6 +126,10 @@ file offset without moving a shared cursor. (Brick 4)
 
 **Readahead**: the OS prefetching the next part of a file during sequential
 reads. (Brick 2)
+
+**Read-only open**: opening a file so nothing can change it (`O_RDONLY`).
+Used by inspection tools so looking never repairs or alters the file.
+(Brick 4)
 
 **Record ID (RID, Postgres `ctid`)**: a record's physical address, a
 (page ID, slot number) pair. (Brick 4)

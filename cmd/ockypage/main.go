@@ -3,6 +3,10 @@
 //	ockypage demo FILE    create FILE with a few sample slotted pages
 //	ockypage FILE         list every page with a one-line summary
 //	ockypage FILE ID      show page ID's header, slots and records
+//	ockypage repair FILE  cut off a partial last page, as a database open would
+//
+// Listing and showing open the file read-only: they never change it, even
+// when it has a partial last page. Only repair (and demo) write.
 package main
 
 import (
@@ -21,12 +25,14 @@ func main() {
 	switch {
 	case len(args) == 2 && args[0] == "demo":
 		err = demo(args[1])
+	case len(args) == 2 && args[0] == "repair":
+		err = repair(args[1])
 	case len(args) == 1:
 		err = list(args[0])
 	case len(args) == 2:
 		err = show(args[0], args[1])
 	default:
-		fmt.Fprintln(os.Stderr, "usage:\n  ockypage demo FILE\n  ockypage FILE\n  ockypage FILE PAGE_ID")
+		fmt.Fprintln(os.Stderr, "usage:\n  ockypage demo FILE\n  ockypage FILE\n  ockypage FILE PAGE_ID\n  ockypage repair FILE")
 		os.Exit(2)
 	}
 	if err != nil {
@@ -97,12 +103,12 @@ func demo(path string) error {
 
 // list prints one line per page.
 func list(path string) error {
-	pg, err := openExisting(path)
+	pg, err := pager.OpenReadOnly(path)
 	if err != nil {
 		return err
 	}
 	defer pg.Close()
-	reportRecovery(pg)
+	reportStray(pg)
 
 	fmt.Printf("%s: %d pages of %d bytes\n", path, pg.NumPages(), pager.PageSize)
 	for id := pager.PageID(0); uint32(id) < pg.NumPages(); id++ {
@@ -143,12 +149,12 @@ func show(path, idArg string) error {
 	}
 	id := pager.PageID(n)
 
-	pg, err := openExisting(path)
+	pg, err := pager.OpenReadOnly(path)
 	if err != nil {
 		return err
 	}
 	defer pg.Close()
-	reportRecovery(pg)
+	reportStray(pg)
 
 	buf, err := pg.ReadPage(id)
 	if err != nil {
@@ -192,18 +198,29 @@ func show(path, idArg string) error {
 	return nil
 }
 
-// openExisting opens a page file without creating it: pager.Open would
-// create a missing file, which a tool for looking at files must not do.
-func openExisting(path string) (*pager.Pager, error) {
+// repair opens the file the normal way, which cuts off a partial last page,
+// and says what it did. pager.Open would create a missing file, so check
+// first: repairing a file that is not there is a mistake, not a new file.
+func repair(path string) error {
 	if _, err := os.Stat(path); err != nil {
-		return nil, err
+		return err
 	}
-	return pager.Open(path)
+	pg, err := pager.Open(path)
+	if err != nil {
+		return err
+	}
+	defer pg.Close()
+	if n := pg.RecoveredBytes(); n > 0 {
+		fmt.Printf("removed %d bytes of a partial last page; %s now has %d pages\n", n, path, pg.NumPages())
+	} else {
+		fmt.Printf("nothing to repair: %s has %d whole pages\n", path, pg.NumPages())
+	}
+	return nil
 }
 
-func reportRecovery(pg *pager.Pager) {
-	if n := pg.RecoveredBytes(); n > 0 {
-		fmt.Fprintf(os.Stderr, "warning: cut off %d bytes of a partial last page\n", n)
+func reportStray(pg *pager.Pager) {
+	if n := pg.StrayBytes(); n > 0 {
+		fmt.Fprintf(os.Stderr, "warning: %d stray bytes after the last whole page (left in place; 'ockypage repair' removes them)\n", n)
 	}
 }
 

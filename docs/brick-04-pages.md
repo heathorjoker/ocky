@@ -575,6 +575,7 @@ brick 2 but aware of the page layout.
 go run ./cmd/ockypage demo demo.db   # create a sample file (refuses to overwrite)
 go run ./cmd/ockypage demo.db        # one line per page
 go run ./cmd/ockypage demo.db 2      # header, gap, holes, slots, records of page 2
+go run ./cmd/ockypage repair demo.db # cut off a partial last page
 ```
 
 The demo file:
@@ -587,10 +588,9 @@ The demo file:
 | 3 | as page 2, then `gus=bern` inserted | slot 1 reused; erin's hole **still there**: gus fit in the gap, so no compaction (lazy) |
 | 4 | allocated, never initialized | all zeros, not a slotted page |
 
-The tool never changes records, but it opens files through the pager, so
-the usual recovery applies: a partial last page is cut off (with a
-warning). `list` and `show` refuse a missing file instead of creating it
-(`pager.Open` creates files, which a tool for looking must not do).
+Listing and showing open the file with `pager.OpenReadOnly` and never
+change it (see "Looking vs repairing" below). `repair` uses the normal
+`Open`. Neither creates a missing file.
 
 ### Experiments
 
@@ -601,7 +601,9 @@ warning). `list` and `show` refuse a missing file instead of creating it
    Listing `exp.db` shows `page checksum mismatch` for page 1; the other
    pages are fine.
 3. Cut `exp.db` mid-page (`truncate -s 18000 exp.db`) and list it: the tool
-   warns `cut off 1616 bytes of a partial last page`, and page 4 is gone.
+   warns `1616 stray bytes after the last whole page`, and `ls -l` still
+   shows 18000 bytes. Then `ockypage repair exp.db`: `removed 1616 bytes`,
+   the file is 16384 bytes, and a second repair says `nothing to repair`.
 
 ## What brick 4 built
 
@@ -621,3 +623,45 @@ Still missing, and coming in brick 5:
   checksum detects it but cannot repair it. The log returns as the WAL.
 - **The shell still uses the log store.** It switches once the B+ tree
   works.
+
+## Looking vs repairing: the read-only pager
+
+The first version of `ockypage` opened files with `pager.Open`. On a file
+cut to 18000 bytes (4 whole pages + 1616 bytes of page 4), `Open` assumes
+an interrupted `Allocate` and **truncates the file** (step 4 recovery). So
+merely looking at the file changed it. Harmless here, since a partial page
+never held anything, but surprising: a dump tool is what you reach for when
+investigating a damaged file, and it "fixed" the evidence first.
+
+Now there are two ways to open:
+
+| Who opens | How | Partial last page |
+|---|---|---|
+| the database, tests, anything that writes | `pager.Open` (unchanged) | **cut off automatically**, reported by `RecoveredBytes` |
+| `ockypage FILE`, `ockypage FILE ID` | `pager.OpenReadOnly` | **left in place**, reported by `StrayBytes` |
+| `ockypage repair FILE` | `pager.Open` | cut off, on purpose |
+
+**"I want to delete the stray bytes and continue."** That is the normal
+open, and it is automatic: the database cuts them and carries on, as with
+the torn log tail in brick 3. `ockypage repair` does the same thing as an
+explicit command.
+
+`OpenReadOnly`:
+
+- opens with `O_RDONLY`, so the operating system itself refuses writes;
+- never creates a file (a missing file is an error);
+- returns `ErrReadOnly` from `WritePage`, `Allocate` and `Sync`;
+- refuses a file smaller than one page (`ErrNotPageFile`): `Open` would
+  write a fresh header, read-only cannot;
+- checks the header like `Open`.
+
+Real tools split the same way: `fsck -n` only checks, `fsck` repairs; a
+SQLite database opened read-only does not run recovery.
+
+| Test | Proves |
+|---|---|
+| `TestReadOnlyLeavesStrayBytes` | 100 stray bytes reported, file size unchanged, page 1 readable; a normal `Open` afterwards still cuts them |
+| `TestReadOnlyRefusesWrites` | `WritePage`, `Allocate`, `Sync` → `ErrReadOnly`; file bytes identical |
+| `TestReadOnlyMissingFile` | `os.ErrNotExist`, and no file created |
+| `TestReadOnlyTooSmall` | a 6-byte file → `ErrNotPageFile`, bytes untouched |
+| `TestReadOnlyChecksHeader` | an all-zero page 0 → `ErrNotPageFile` |

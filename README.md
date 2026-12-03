@@ -85,7 +85,10 @@ Look inside a page file with `ockypage`:
 go run ./cmd/ockypage demo demo.db   # create a sample file
 go run ./cmd/ockypage demo.db        # one line per page
 go run ./cmd/ockypage demo.db 2      # slots and records of page 2
+go run ./cmd/ockypage repair demo.db # cut off a partial last page
 ```
+
+Looking never changes the file; only `repair` does.
 
 ```
 page 2 (file bytes 8192..12288)
