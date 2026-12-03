@@ -55,3 +55,16 @@ Default stays automatic, like Postgres and SQLite.
 The global lock is held during fsync, so writes serialize. Options: lock
 striping, row locks, MVCC, group commit. See
 [brick 1](brick-01-in-memory-kv.md#granularity-one-lock-for-everything).
+
+## Overflow pages
+
+Records bigger than a page, stored as a piece in the page plus a chain of
+extra pages (SQLite) or a separate table (Postgres TOAST). Until then,
+oversized records are refused.
+
+## Zero-copy `Get`
+
+`page.Get` copies the record out of the page. Returning a slice into the
+page buffer saves the copy, but the caller must not keep it after the
+buffer changes. Worth it once a buffer pool (brick 6) holds pages and
+profiling shows the copies matter.

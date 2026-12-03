@@ -52,6 +52,9 @@ with fsync. (Brick 2)
 **EOF**: end of file. In Go, signalled by the `io.EOF` error value.
 (Brick 2)
 
+**Free space map**: a small structure listing how much room each page has,
+so inserts find a page without checking them all. Postgres. (Brick 4)
+
 **fsync**: system call that waits until written bytes are physically on
 disk. (Brick 2)
 
@@ -62,6 +65,9 @@ its first change after a checkpoint, to repair torn pages. (Brick 4)
 index can answer the question. (Brick 4)
 
 **Group commit**: batching many writes into one fsync. (Brick 2)
+
+**Heap (table)**: records stored in no particular order, each in any page
+with room. Postgres tables. Unrelated to the heap data structure. (Brick 4)
 
 **Length prefix**: storing a field's length before its bytes, so readers
 count instead of searching for separators. (Brick 2)
@@ -90,10 +96,13 @@ create new versions. (Brick 1)
 **Overflow page**: a page holding part of a value too big for one page.
 (Brick 4)
 
+**Page**: a fixed-size block of a database file (4 KB in ocky). (Brick 4)
+
 **Page ID**: a page's number; its file offset is `id × page size`.
 (Brick 4)
 
-**Page**: a fixed-size block of a database file (4 KB in ocky). (Brick 4)
+**Page split**: when a B+ tree page is full, half its records move to a
+new page and the parent gets an entry for it. (Brick 4, built in brick 5)
 
 **Pager**: the component that reads and writes pages by ID. (Brick 4)
 
@@ -118,11 +127,19 @@ back to the records. Created with `CREATE INDEX`. (Brick 4, built later)
 **Sector**: the smallest unit a disk writes all-or-nothing (512 B or 4 KB).
 (Brick 4)
 
+**Slot**: a fixed-size `(offset, length)` entry at the front of a slotted
+page saying where one record sits; its number is part of the record ID.
+(Brick 4)
+
 **Slotted page**: a page layout with a slot array pointing to
 variable-size records inside the page. (Brick 4)
 
 **Storage engine**: the bottom layer of a database that stores and
 retrieves data. (Brick 1)
+
+**TOAST**: Postgres's scheme for values too big for a page: stored
+compressed or in a separate table, with a pointer left in the page.
+(Brick 4)
 
 **Torn page**: a page overwritten partially by a crash: half old, half new.
 (Brick 4)

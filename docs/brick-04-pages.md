@@ -1,6 +1,6 @@
 # Brick 4: Pages
 
-**Branch:** `Brick4` · **Code:** `pager/pager.go` · **Status:** in progress
+**Branch:** `Brick4` · **Code:** `pager/pager.go`, `page/page.go` · **Status:** in progress
 
 ## Plan
 
@@ -8,8 +8,9 @@
 2. The pager: read and write page N of a file ✅
 3. Page 0, the file header page: magic, version, page size ✅
 4. Page checksums ✅
-5. The slotted page: fitting variable-size records into a fixed-size page
-6. A page-dump tool, README, push
+5. The slotted page: insert and read variable-size records in one page ✅
+6. Delete records and compact the page
+7. A page-dump tool, README, push
 
 Brick 4 builds infrastructure **next to** the current store. The log-based
 `Store` keeps working. Brick 5 builds the B+ tree on pages; after that the
@@ -327,3 +328,126 @@ while creating the header) is truncated to zero and gets a fresh header.
 | `TestPartialPageRecovered` | 100 stray bytes after page 1 are cut off; page 1 intact |
 | `TestTornHeaderRecovered` | a 6-byte file becomes a fresh 1-page file |
 | `TestBadHeader` (damaged header case) | valid magic but bad CRC → `ErrChecksum` |
+
+## The slotted page
+
+The pager hands out 4092 blank bytes. The slotted page (`page/page.go`)
+decides how many records of different sizes share them, and gives each one
+a number: its **slot**.
+
+### Which page does a record go in?
+
+Not this layer's decision. The rule it enforces: **a record is never split
+across pages**. If it does not fit, `Insert` returns `ErrPageFull` and the
+caller uses another page:
+
+- **Heap** (unordered pile of records, Postgres tables): any page with room.
+  Postgres keeps a **free space map** so it does not check every page; if
+  none has room, allocate a new page.
+- **B+ tree** (ocky, brick 5): the key's sort order decides the page. If that
+  page is full it **splits**: half its records move to a new page and the
+  parent page learns about it.
+
+A record bigger than a page uses **overflow pages**: a piece stays in the
+page with a pointer to a chain of extra pages (SQLite overflow pages,
+Postgres TOAST). ocky postpones this and will refuse oversized records.
+
+### Layout
+
+```
+byte:  0    2    4           8           12                   4073       4082     4092
+       ┌────┬────┬───────────┬───────────┬────────────────────┬──────────┬──────────┐
+       │ 2  │4073│ (4082,10) │ (4073,9)  │       free         │bob=paris │alice=rome│
+       └────┴────┴───────────┴───────────┴────────────────────┴──────────┴──────────┘
+        count freeEnd slot 0    slot 1                          ▲
+                │                                               │
+                └───────── "records start here" ────────────────┘
+```
+
+| Bytes | Field | Meaning |
+|---|---|---|
+| 0–1 | `numSlots` | how many slots exist |
+| 2–3 | `freeEnd` | the **address** where the record area begins (a number, not the records) |
+| 4 + 4i | slot i | `offset(2) + length(2)` of record i |
+| … | free space | between the end of the slots and `freeEnd` |
+| `freeEnd`…4092 | records | newest first |
+
+All numbers are big-endian `uint16`; 4092 < 65536, so 2 bytes hold any offset.
+
+`Insert(rec)`: check `len(rec) + 4 <= FreeSpace()`, copy the record to
+`freeEnd - len(rec)`, write the new slot, move `freeEnd` left, add 1 to the
+count. `Get(i)`: read slot i, return those bytes.
+
+`FreeSpace = freeEnd - (4 + numSlots×4)`.
+
+### Questions asked along the way
+
+**What is a slot?** A small fixed-size entry near the start of the page,
+`(offset, length)`, saying where one record sits. Like a table of contents:
+"chapter 1 starts at byte 4082". It gives three things:
+
+1. Record N is found in one step: slot N is at a known spot, `4 + N×4`. No
+   walking through records 0…N−1, which all have different sizes.
+2. Stable addresses. If records move inside the page (compaction, step 6),
+   only the offsets in the slots change. Slot 1 stays slot 1, so the record
+   ID (page, slot) stays valid.
+3. Cheap deletes: mark the slot empty (step 6).
+
+**Why does slot 0 point at the last bytes of the page and slot 1 before it?**
+Records are placed from the end of the page backward, in insertion order:
+the first record takes the last bytes, the next one goes just before it.
+The slot array grows forward from the start. Two things grow with unknown
+final sizes, so they start at opposite ends and the page is full only when
+they meet. Records growing forward would need the slot area reserved up
+front: too small wastes the page on many tiny records, too big wastes it on
+a few large ones. The order of records in the page does not matter; the B+
+tree will keep the *slots* sorted by key.
+
+**Where is the count stored?** In the page's own first 2 bytes, not in a Go
+variable. The page goes to disk as-is, so everything needed to understand
+it must be inside it; after a restart, `ReadPage` returns the bytes and the
+first 2 say how many records there are. `Page` in Go is a thin wrapper
+around the byte slice, and every method reads and writes the bytes directly.
+
+**The CPU is little-endian, so is the count stored at the end of the page?**
+No. Endianness is the byte order **inside one number**, not where the
+number lives. The count is always at bytes 0–1; big-endian puts `00 02`
+there, little-endian would put `02 00`. *Where* a field lives is our layout
+choice. And the CPU's byte order never reaches the file:
+`binary.BigEndian.PutUint16` writes `00 02` on any machine.
+
+**Why does the layout list `freeEnd` at bytes 2–3 if records are at the
+end?** Bytes 2–3 hold a **number**: the address where the records begin
+(4073 above). The records themselves stay at the end. All bookkeeping is at
+the front, all data at the back, free space in the middle.
+
+### Design notes
+
+- **No file access.** `page` works on a byte slice; the pager reads and
+  writes it. Layers stay separate and each can be tested alone.
+- **`Init` vs `Wrap`.** `Init` formats an empty page (a fresh page from
+  `Allocate` is all zeros, and `freeEnd = 0` would be nonsense). `Wrap`
+  opens an existing page and checks every slot points inside the page.
+  The CRC catches disk damage; `Wrap` catches a page that was never a
+  slotted page, or a bug that wrote nonsense, before `Get` trusts it.
+- **A failed insert changes nothing**: the space check happens before any
+  byte is written.
+- **`Get` returns a copy**, so the caller can keep the record after the
+  page buffer is reused. Real engines often return a slice into the page
+  (zero-copy) and rely on the caller to be careful.
+- **Empty records are allowed.** A slot with length 0 is still a record.
+
+### Tests
+
+| Test | Proves |
+|---|---|
+| `TestEmptyPage` | a new page has 0 slots and 4088 bytes free |
+| `TestInsertGet` | slots number 0, 1, 2…; every record reads back, empty one included |
+| `TestExactBytes` | the exact bytes of the example above: `00 02 0F E9 0F F2 00 0A 0F E9 00 09` |
+| `TestPageFull` | 39 × 100-byte records fit, the 40th gets `ErrPageFull` and changes nothing, a 28-byte exact fit still goes in |
+| `TestBadSlot` | slots −1, 1, 99 on a one-record page → `ErrBadSlot` |
+| `TestGetReturnsCopy` | changing the returned record does not change the page |
+| `TestWrap` | an initialized page can be reopened from its bytes |
+| `TestWrapRejectsBadPages` | all-zero page, slot pointing past the end, absurd slot count → `ErrCorrupt` |
+| `TestThroughPager` | write a slotted page through the pager, reopen the file, both records are there |
+
