@@ -12,7 +12,7 @@ Small steps; each one is explained first, then built, tested and committed.
 4. Leaf split: a full leaf splits in two and a root node appears above them ✅
 5. Inner nodes: lookups walk down several levels; inner nodes split too, and
    the tree grows taller ✅
-6. The root page ID saved in the file, so the tree survives a restart
+6. The root page ID saved in the file, so the tree survives a restart ✅
 7. Delete
 8. Range scans: walking the linked leaves in key order
 9. The shell switches from the log store to the B+ tree
@@ -580,10 +580,72 @@ tree and the pager without the tree noticing.
 | `TestRootSplitMovesKeyUp` | the separator in the new root is in neither half |
 | `TestTallTreeInFile` | three levels in a real file, closed and reopened |
 
-### What it cannot do yet
+### What it could not do yet
 
-Forget the tree object and the root is lost: its page ID is only in RAM.
+Forget the tree object and the root was lost: its page ID was only in RAM.
 Step 6 stores it in page 0.
+
+## Step 6: ocky remembers the root
+
+Page 0 has a new field, the root's page ID, in bytes that were reserved for
+it since brick 4:
+
+```
+page 0
+┌────────────┬─────────┬───────────┬─────────┬───────┐
+│ "OCKYPAGE" │ version │ page size │ root: 8 │ zeros │
+└────────────┴─────────┴───────────┴─────────┴───────┘
+  byte 0       8         12          16        20
+```
+
+Opening a tree now needs nothing but the file:
+
+```mermaid
+flowchart TD
+  A["open the file,<br/>read page 0"] --> B{"root number?"}
+  B -->|0| C["new tree: make one empty<br/>leaf, save it as the root"]
+  B -->|"8, say"| D["page 8 is the root"]
+```
+
+Files from before this step have zeros there, which means "no tree yet", so
+they still open.
+
+### In which order are the pages written?
+
+A split changes several pages, and the program can be killed between two of
+the writes. The order decides what is left behind:
+
+1. **The new pages.** Nothing points to them yet, so the old tree is whole.
+2. **Page 0**, if there is a new root.
+3. **The old pages, from the top down.** The parent learns about the new page
+   before the full page gives up its right half.
+
+```
+kill it here →   after 1          after 2            after the leaf
+tree sees        the old tree     both halves; the   the finished
+                                  old leaf still     split
+                                  has everything
+```
+
+The other way round, the leaf would give up half its records before anything
+pointed to their new home. `TestStoppedHalfway` stops every `Put` after 0, 1,
+2, … writes and checks that no older record is missing. With the wrong order
+it fails.
+
+Two things this does **not** solve, both left for the WAL:
+
+- **A power cut.** The disk may save the writes in another order, or save only
+  part of a page. If page 0 itself is torn, the file does not open.
+- **Cleaning up.** After a stop in the middle, some records are in two pages.
+  Reading is fine, but writing more could make the stale copies win.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestRootSurvivesReopen` (pager) | the root's number in bytes 16 to 20 of the file |
+| `TestTallTreeInFile` | a three-level tree reopened from the file alone |
+| `TestStoppedHalfway` | a `Put` killed after any write loses no older record |
 
 ## More questions and answers
 
@@ -598,7 +660,7 @@ lookup.
 
 Its number is stored in page 0, which is always at the start of the file.
 The root moves: it starts as the first leaf, and every root split puts a
-new page on top. Page 0 gets the root's number in step 6.
+new page on top. Page 0 is updated each time (step 6).
 
 SQLite avoids this: its root stays on the same page, and a split moves the
 root's contents to new pages instead.

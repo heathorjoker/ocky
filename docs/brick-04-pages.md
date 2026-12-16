@@ -234,7 +234,8 @@ func (p *Pager) Close() error
 offset 0   "OCKYPAGE"   8 bytes   magic
 offset 8   version = 1  4 bytes
 offset 12  page size    4 bytes   4096
-offset 16… zeros                  reserved: root page ID, free list, ...
+offset 16  root page    4 bytes   the B+ tree's root (added in brick 5), 0 = none
+offset 20… zeros                  reserved: free list, ...
 ```
 
 - **A new file** gets its header page written and fsynced immediately, so a

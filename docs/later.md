@@ -75,3 +75,10 @@ profiling shows the copies matter.
 alternatives: a free list of holes inside the page, reusing one that fits
 before compacting; dropping trailing empty slots so the slot array shrinks.
 Measure before bothering.
+
+## `ockypage` for tree nodes
+
+The dump tool shows the root's page number but not what is inside a B+ tree
+node: it expects a plain slotted page without the 8-byte node header. Teach
+it leaf and inner nodes, and perhaps draw the whole tree. Useful from brick 5,
+step 9, when the shell starts writing trees.

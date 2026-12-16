@@ -25,6 +25,9 @@ type Pages interface {
 	WritePage(id pager.PageID, data []byte) error
 	// Allocate adds a page and returns its ID, which is never 0.
 	Allocate() (pager.PageID, error)
+	// Root returns the stored root page ID, 0 if there is no tree yet.
+	Root() pager.PageID
+	SetRoot(id pager.PageID) error
 }
 
 // Tree is a B+ tree stored in pages.
@@ -40,8 +43,16 @@ type Tree struct {
 	root pager.PageID
 }
 
-// Create adds a new, empty tree to the page file: one empty leaf.
-func Create(pg Pages) (*Tree, error) {
+// Open returns the tree stored in pg. The root's page ID is in page 0. If
+// there is none yet, Open starts a new tree: one empty leaf.
+func Open(pg Pages) (*Tree, error) {
+	t := &Tree{pg: pg, root: pg.Root()}
+	if t.root != 0 {
+		if _, err := t.readNode(t.root); err != nil {
+			return nil, fmt.Errorf("root: %w", err)
+		}
+		return t, nil
+	}
 	id, err := pg.Allocate()
 	if err != nil {
 		return nil, err
@@ -50,17 +61,16 @@ func Create(pg Pages) (*Tree, error) {
 	if err := pg.WritePage(id, leaf.buf); err != nil {
 		return nil, err
 	}
-	return &Tree{pg: pg, root: id}, nil
+	return t, t.setRoot(id)
 }
 
-// Open returns the tree whose root is page root. The caller has to remember
-// the root's page ID until it is stored in the file itself.
-func Open(pg Pages, root pager.PageID) (*Tree, error) {
-	t := &Tree{pg: pg, root: root}
-	if _, err := t.readNode(root); err != nil {
-		return nil, err
+// setRoot changes the root in the file and then in RAM.
+func (t *Tree) setRoot(id pager.PageID) error {
+	if err := t.pg.SetRoot(id); err != nil {
+		return err
 	}
-	return t, nil
+	t.root = id
+	return nil
 }
 
 // Root returns the page ID of the root.
@@ -114,9 +124,10 @@ func (t *Tree) Get(key []byte) ([]byte, error) {
 // Put stores value under key, replacing any previous value. Full nodes on
 // the way back up to the root split.
 //
-// Every changed node is prepared in RAM first and written at the end. A
-// crash between the writes of a split can still lose data until there is a
-// WAL.
+// Every changed node is prepared in RAM first and written at the end, see
+// write. If Put fails or the program is killed halfway, the new record may be
+// missing, but no older one is lost. A power cut is different: it can tear a
+// page or reorder the writes, and only a WAL will protect against that.
 //
 // Put does not fsync: call the pager's Sync to make it survive a power cut.
 func (t *Tree) Put(key, value []byte) error {
@@ -143,8 +154,9 @@ func (t *Tree) Put(key, value []byte) error {
 // insert puts rec in slot i of the last node in path. While the node is
 // full, it splits, and the loop goes on one level up with the new separator.
 func (t *Tree) insert(path []step, i int, rec []byte) error {
-	root := t.root
-	var changed []step // new pages come before the pages that point to them
+	var added []step   // pages this Put creates
+	var changed []step // pages that existed before, from the leaf up
+	var root pager.PageID
 
 	for level := len(path) - 1; ; level-- {
 		at := path[level]
@@ -173,7 +185,8 @@ func (t *Tree) insert(path []step, i int, rec []byte) error {
 		if left.typ() == Leaf {
 			left.setLink(rightID) // old leaf → new leaf → what came after
 		}
-		changed = append(changed, step{rightID, right}, step{at.id, left})
+		added = append(added, step{rightID, right})
+		changed = append(changed, step{at.id, left})
 
 		// The level above gets the separator: keys from sep on go right.
 		rec = innerRecord(sep, rightID)
@@ -186,7 +199,7 @@ func (t *Tree) insert(path []step, i int, rec []byte) error {
 			if root, err = t.pg.Allocate(); err != nil {
 				return err
 			}
-			changed = append(changed, step{root, top})
+			added = append(added, step{root, top})
 			break
 		}
 		if i, _, err = path[level-1].node.search(sep); err != nil {
@@ -194,12 +207,37 @@ func (t *Tree) insert(path []step, i int, rec []byte) error {
 		}
 	}
 
-	for _, c := range changed {
+	return t.write(added, root, changed)
+}
+
+// write saves the result of an insert in an order that never hides a record:
+//
+//  1. The new pages. Nothing points to them yet.
+//  2. Page 0, if there is a new root.
+//  3. The old pages from the top down. A parent learns about a new page
+//     before the full page below it gives up its right half.
+//
+// Stopping after any of these writes leaves at worst a record in two pages,
+// and a lookup finds the right one. Nothing cleans up the second copy yet, so
+// a file left like that is safe to read but not to keep writing to; the WAL
+// brick has to finish or undo the split.
+func (t *Tree) write(added []step, root pager.PageID, changed []step) error {
+	for _, a := range added {
+		if err := t.pg.WritePage(a.id, a.node.buf); err != nil {
+			return err
+		}
+	}
+	if root != 0 {
+		if err := t.setRoot(root); err != nil {
+			return err
+		}
+	}
+	for i := len(changed) - 1; i >= 0; i-- {
+		c := changed[i]
 		if err := t.pg.WritePage(c.id, c.node.buf); err != nil {
 			return err
 		}
 	}
-	t.root = root
 	return nil
 }
 

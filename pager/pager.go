@@ -19,7 +19,8 @@
 //	offset 0   "OCKYPAGE"   8 bytes   magic
 //	offset 8   version      4 bytes   big-endian, currently 1
 //	offset 12  page size    4 bytes   big-endian, 4096
-//	offset 16  zeros                  reserved for later fields
+//	offset 16  root page    4 bytes   the B+ tree's root, 0 = no tree yet
+//	offset 20  zeros                  reserved for later fields
 //
 // Data pages start at 1.
 package pager
@@ -97,6 +98,7 @@ var (
 type Pager struct {
 	f              *os.File
 	numPages       uint32
+	root           PageID // from the header page; 0 = none
 	readOnly       bool
 	recoveredBytes int64 // bytes of a partial last page cut off by Open
 	strayBytes     int64 // bytes of a partial last page left alone by OpenReadOnly
@@ -216,18 +218,19 @@ func verify(id PageID, buf []byte) ([]byte, error) {
 }
 
 // encodeHeader builds the usable bytes of the header page.
-func encodeHeader() []byte {
+func encodeHeader(root PageID) []byte {
 	buf := make([]byte, UsableSize)
 	copy(buf[0:8], fileMagic)
 	binary.BigEndian.PutUint32(buf[8:12], fileVersion)
 	binary.BigEndian.PutUint32(buf[12:16], PageSize)
+	binary.BigEndian.PutUint32(buf[16:20], uint32(root))
 	return buf
 }
 
 // writeHeader turns a brand-new empty file into a one-page file holding
 // the header page, and makes sure it is on disk.
 func (p *Pager) writeHeader() error {
-	if _, err := p.f.WriteAt(seal(encodeHeader()), 0); err != nil {
+	if _, err := p.f.WriteAt(seal(encodeHeader(0)), 0); err != nil {
 		return err
 	}
 	p.numPages = 1
@@ -257,6 +260,28 @@ func (p *Pager) checkHeader() error {
 	if ps := binary.BigEndian.Uint32(buf[12:16]); ps != PageSize {
 		return fmt.Errorf("%w: file uses %d-byte pages, this build uses %d", ErrPageSizeMismatch, ps, PageSize)
 	}
+	// Files from before this field existed have zeros here: no tree.
+	p.root = PageID(binary.BigEndian.Uint32(buf[16:20]))
+	return nil
+}
+
+// Root returns the page ID of the tree's root as stored in the header page,
+// or 0 if the file holds no tree yet.
+func (p *Pager) Root() PageID { return p.root }
+
+// SetRoot stores the root's page ID in the header page. Like WritePage, it
+// does not fsync.
+func (p *Pager) SetRoot(id PageID) error {
+	if p.readOnly {
+		return ErrReadOnly
+	}
+	if id == HeaderPage || uint32(id) >= p.numPages {
+		return fmt.Errorf("set root to page %d: %w (file has %d pages)", id, ErrPageOutOfRange, p.numPages)
+	}
+	if _, err := p.f.WriteAt(seal(encodeHeader(id)), offset(HeaderPage)); err != nil {
+		return fmt.Errorf("set root to page %d: %w", id, err)
+	}
+	p.root = id
 	return nil
 }
 

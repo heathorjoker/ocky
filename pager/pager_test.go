@@ -259,13 +259,13 @@ func TestChecksumDetectsDamage(t *testing.T) {
 }
 
 func TestBadHeader(t *testing.T) {
-	withVersion := encodeHeader()
+	withVersion := encodeHeader(0)
 	binary.BigEndian.PutUint32(withVersion[8:12], 2)
-	withPageSize := encodeHeader()
+	withPageSize := encodeHeader(0)
 	binary.BigEndian.PutUint32(withPageSize[12:16], 8192)
 	logFile := make([]byte, PageSize)
 	copy(logFile, "OCKY\x00\x00\x00\x01") // an ocky log file, not a page file
-	damaged := seal(encodeHeader())
+	damaged := seal(encodeHeader(0))
 	damaged[100] = 0xFF // valid magic, bad checksum
 
 	cases := []struct {
@@ -391,5 +391,50 @@ func TestReadOnlyChecksHeader(t *testing.T) {
 	os.WriteFile(path, make([]byte, PageSize), 0o644)
 	if _, err := OpenReadOnly(path); !errors.Is(err, ErrNotPageFile) {
 		t.Fatalf("err = %v, want ErrNotPageFile", err)
+	}
+}
+
+func TestRootSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	p, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Root() != 0 {
+		t.Fatalf("new file has root %d, want 0", p.Root())
+	}
+	id, err := p.Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []PageID{0, id + 1} {
+		if err := p.SetRoot(bad); !errors.Is(err, ErrPageOutOfRange) {
+			t.Fatalf("SetRoot(%d) error = %v, want ErrPageOutOfRange", bad, err)
+		}
+	}
+	if err := p.SetRoot(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.BigEndian.Uint32(raw[16:20]); got != uint32(id) {
+		t.Fatalf("bytes 16..20 hold %d, want %d", got, id)
+	}
+
+	if p, err = OpenReadOnly(path); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if p.Root() != id {
+		t.Fatalf("root after reopen = %d, want %d", p.Root(), id)
+	}
+	if err := p.SetRoot(id); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("read-only SetRoot error = %v, want ErrReadOnly", err)
 	}
 }

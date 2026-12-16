@@ -119,6 +119,9 @@ func list(path string) error {
 
 func summary(pg *pager.Pager, id pager.PageID) string {
 	if id == pager.HeaderPage {
+		if pg.Root() != 0 {
+			return fmt.Sprintf("file header, tree root = page %d", pg.Root())
+		}
 		return "file header"
 	}
 	buf, err := pg.ReadPage(id)
@@ -162,7 +165,7 @@ func show(path, idArg string) error {
 	}
 	fmt.Printf("page %d (file bytes %d..%d)\n", id, int64(id)*pager.PageSize, int64(id+1)*pager.PageSize)
 	if id == pager.HeaderPage {
-		fmt.Printf("  file header: magic %q, rest shown as hex\n  % x\n", buf[0:8], buf[0:16])
+		fmt.Printf("  file header: magic %q, rest shown as hex\n  % x\n", buf[0:8], buf[0:20])
 		return nil
 	}
 	p, err := page.Wrap(buf)

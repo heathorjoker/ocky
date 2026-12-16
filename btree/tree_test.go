@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func newTree(t *testing.T) *Tree {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pg.Close() })
-	tree, err := Create(pg)
+	tree, err := Open(pg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,12 +79,11 @@ func TestReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := Create(pg)
+	tree, err := Open(pg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mustPut(t, tree, "alice", "rome")
-	root := tree.Root()
 	if err := pg.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pg.Close()
-	tree, err = Open(pg, root)
+	tree, err = Open(pg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +254,34 @@ func TestUpdateSplits(t *testing.T) {
 type tinyPages struct {
 	size  int
 	pages [][]byte // pages[0] is unused, like the pager's header page
+	root  pager.PageID
+
+	limited    bool // if set, only writesLeft more writes work
+	writesLeft int
+}
+
+var errCrash = errors.New("simulated crash")
+
+// write counts one write and reports whether it may happen.
+func (p *tinyPages) write() error {
+	if !p.limited {
+		return nil
+	}
+	if p.writesLeft == 0 {
+		return errCrash
+	}
+	p.writesLeft--
+	return nil
+}
+
+func (p *tinyPages) Root() pager.PageID { return p.root }
+
+func (p *tinyPages) SetRoot(id pager.PageID) error {
+	if err := p.write(); err != nil {
+		return err
+	}
+	p.root = id
+	return nil
 }
 
 func (p *tinyPages) UsableSize() int { return p.size }
@@ -277,13 +305,16 @@ func (p *tinyPages) WritePage(id pager.PageID, data []byte) error {
 	if len(data) != p.size {
 		return pager.ErrBadPageSize
 	}
+	if err := p.write(); err != nil {
+		return err
+	}
 	p.pages[id] = bytes.Clone(data)
 	return nil
 }
 
 func tinyTree(t *testing.T, size int) *Tree {
 	t.Helper()
-	tree, err := Create(&tinyPages{size: size, pages: make([][]byte, 1)})
+	tree, err := Open(&tinyPages{size: size, pages: make([][]byte, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +434,7 @@ func TestTallTreeInFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := Create(pg)
+	tree, err := Open(pg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +442,6 @@ func TestTallTreeInFile(t *testing.T) {
 	for n := range 300 {
 		mustPut(t, tree, key(n), "value")
 	}
-	root := tree.Root()
 	if err := pg.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +450,7 @@ func TestTallTreeInFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pg.Close()
-	if tree, err = Open(pg, root); err != nil {
+	if tree, err = Open(pg); err != nil {
 		t.Fatal(err)
 	}
 	levels, keys := checkTree(t, tree)
@@ -428,6 +458,51 @@ func TestTallTreeInFile(t *testing.T) {
 		t.Fatalf("%d levels, %d keys; want at least 3, 300", levels, len(keys))
 	}
 	wantGet(t, tree, key(123), "value")
+}
+
+// TestStoppedHalfway stops every single Put after 0, 1, 2, ... writes, as if
+// the program was killed there, and opens what is left. No record that was
+// stored before may be missing, however many levels were splitting.
+func TestStoppedHalfway(t *testing.T) {
+	good := &tinyPages{size: 128, pages: make([][]byte, 1)}
+	tree, err := Open(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	most := 0
+	for n, k := range rand.New(rand.NewSource(3)).Perm(300) {
+		key := []byte(fmt.Sprintf("key%03d", k))
+		for writes := 0; ; writes++ {
+			// Writes replace whole pages, so sharing the old ones is safe.
+			crashed := &tinyPages{size: 128, pages: slices.Clone(good.pages), root: good.root, limited: true, writesLeft: writes}
+			broken, err := Open(crashed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			putErr := broken.Put(key, []byte("v"))
+			if putErr != nil && !errors.Is(putErr, errCrash) {
+				t.Fatal(putErr)
+			}
+			reopened, err := Open(crashed)
+			if err != nil {
+				t.Fatalf("put %d stopped after %d writes: %v", n, writes, err)
+			}
+			_, keys := checkTree(t, tree)
+			for _, old := range keys {
+				wantGet(t, reopened, old, "v")
+			}
+			if putErr == nil {
+				most = max(most, writes)
+				break
+			}
+		}
+		if err := tree.Put(key, []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if most < 6 {
+		t.Fatalf("biggest Put made %d writes; the test should cover a split of several levels", most)
+	}
 }
 
 func TestCuts(t *testing.T) {
@@ -479,7 +554,10 @@ func TestOpenRejectsNonNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(tree.pg, blank); !errors.Is(err, ErrCorruptNode) {
+	if err := tree.pg.SetRoot(blank); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(tree.pg); !errors.Is(err, ErrCorruptNode) {
 		t.Fatalf("Open(blank page) error = %v, want ErrCorruptNode", err)
 	}
 }
