@@ -49,6 +49,9 @@ records are enough to make a page split.
 <ocky-btree-playground class="not-content"></ocky-btree-playground>
 <script type="module" src="${base}/playground/btree-playground.js"></script>
 `,
+  wal: `<ocky-wal-playground class="not-content"></ocky-wal-playground>
+<script type="module" src="${base}/playground/wal-playground.js"></script>
+`,
 };
 
 function toPage(file, text) {

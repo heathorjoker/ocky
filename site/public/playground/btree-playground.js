@@ -3,7 +3,7 @@
 import { Tree, LogStore, encodePage, OVERHEAD, SLOT } from './btree-model.js';
 import { css } from './style.js';
 
-const SIZES = [
+export const SIZES = [
   [64, '64 bytes'],
   [96, '96 bytes'],
   [128, '128 bytes'],
@@ -12,14 +12,14 @@ const SIZES = [
 ];
 const NAMES = 'dave erin gus kate lena mia bea finn hugo ivy jon leo nora omar pia quinn rosa sam tara uma vic wes yan zoe adam cleo dina eli fay gina hank iris jack kim luis maya ned olga paul rita'.split(' ');
 const CITIES = 'cairo lima oslo rome kyoto delhi paris quito accra seoul tunis miami'.split(' ');
-const START = [['alice', 'rome'], ['bob', 'oslo'], ['carol', 'lima']];
+export const START = [['alice', 'rome'], ['bob', 'oslo'], ['carol', 'lima']];
 const MAX_RECORDS = 300;
 
 const html = `
 <div class="card">
   <div class="tabs" role="group" aria-label="Which ocky to show">
-    <button type="button" data-view="tree">After brick 5: pages and tree</button>
-    <button type="button" data-view="log">ocky today: log and map</button>
+    <button type="button" data-view="tree">ocky now: pages and tree</button>
+    <button type="button" data-view="log">Before brick 5: log and map</button>
   </div>
   <p class="note" data-id="note"></p>
   <form class="bar">
@@ -77,7 +77,7 @@ const textWidth = (() => {
     return ctx.measureText(s).width;
   };
 })();
-const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // Where everything goes for one snapshot. Nothing here touches the screen.
 function layout(state, focus) {
@@ -140,11 +140,16 @@ function layout(state, focus) {
   return { box, cells, edges, token, width: right + PAD, height: TOP + (levels.length - 1) * STEP + 64 + 40 };
 }
 
-class Playground extends HTMLElement {
+// wal-playground.js builds on this class.
+export class Playground extends HTMLElement {
+  get template() {
+    return `<style>${css}</style>${html}`;
+  }
+
   connectedCallback() {
     if (this.shadowRoot) return;
     const root = this.attachShadow({ mode: 'open' });
-    root.innerHTML = `<style>${css}</style>${html}`;
+    root.innerHTML = this.template;
     this.$ = (s) => root.querySelector(s);
     this.id$ = (s) => root.querySelector(`[data-id=${s}]`);
     this.view = 'tree';
@@ -329,7 +334,7 @@ class Playground extends HTMLElement {
       this.go(0);
     }
     const tick = () => {
-      const wait = Math.max(1900, this.current.text.length * 42) / this.speed();
+      const wait = (this.current.quick ?? Math.max(1900, this.current.text.length * 42)) / this.speed();
       this.timer = setTimeout(() => {
         this.go(this.run.i + 1);
         if (this.run.i < this.run.steps.length - 1) tick();
@@ -373,7 +378,7 @@ class Playground extends HTMLElement {
     this.shadowRoot.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === this.view));
     this.id$('note').textContent = tree
       ? 'ocky’s code can now grow a tree like this one, splitting pages all the way up to the root. The ocky program stores all its data in such a tree.'
-      : 'This is how ocky works now. The same records are in both views.';
+      : 'This is how ocky worked before brick 5. The same records are in both views.';
     this.id$('tree').hidden = !tree;
     this.id$('log').hidden = tree;
     this.id$('sizeLabel').hidden = !tree;
@@ -420,6 +425,7 @@ class Playground extends HTMLElement {
     for (const [id, b] of plan.box) want.set('p:' + id, b);
     for (const [name, c] of plan.cells) want.set(name, c);
     if (plan.token) want.set('token', plan.token);
+    this.box = want;
 
     const stage = this.$('.stage');
     const width = Math.max(plan.width, stage.clientWidth);

@@ -13,6 +13,11 @@
   --sl-color-accent-high: #7c2d12;
 }
 
+/* The tree and log playground has two columns and needs the width. */
+:root:has(ocky-wal-playground) {
+  --sl-content-width: 84rem;
+}
+
 .sl-markdown-content h2 {
   margin-top: 3.25rem;
   font-size: 1.75rem;

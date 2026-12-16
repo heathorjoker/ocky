@@ -25,6 +25,8 @@ previous brick, so the "why" only makes sense in sequence. For each brick:
 | 4 | [Pages](brick-04-pages.md) | `Brick4` | Fixed-size blocks you can jump to; slotted pages number the records inside |
 | 5 | [B+ tree](brick-05-btree.md) | `Brick5` | A wide, shallow tree of pages finds any key in 3–4 reads |
 
+- [Playground: B+ tree and write-ahead log](playground-tree-and-wal.md): insert records
+  and watch the tree, the log and the file change. Cut the power and see the repair.
 - [Glossary](glossary.md): every term, in one place.
 - [Later ideas](later.md): things we deliberately postponed, and when they will matter.
 
