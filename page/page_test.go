@@ -366,3 +366,136 @@ func TestWrapAcceptsEmptySlot(t *testing.T) {
 		t.Fatalf("slot (0, 5): err = %v, want ErrCorrupt", err)
 	}
 }
+
+// slotsAsStrings returns every record in slot order.
+func slotsAsStrings(t *testing.T, p Page) []string {
+	t.Helper()
+	var out []string
+	for i := range p.NumSlots() {
+		rec, err := p.Get(i)
+		if err != nil {
+			t.Fatalf("Get(%d): %v", i, err)
+		}
+		out = append(out, string(rec))
+	}
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestInsertAtKeepsOrder(t *testing.T) {
+	p := newPage()
+	// Insert out of order, each at the position that keeps the slots sorted.
+	steps := []struct {
+		at  int
+		rec string
+	}{
+		{0, "carol"}, // carol
+		{0, "alice"}, // alice carol
+		{2, "erin"},  // alice carol erin
+		{1, "bob"},   // alice bob carol erin
+	}
+	for _, s := range steps {
+		if err := p.InsertAt(s.at, []byte(s.rec)); err != nil {
+			t.Fatalf("InsertAt(%d, %q): %v", s.at, s.rec, err)
+		}
+	}
+	want := []string{"alice", "bob", "carol", "erin"}
+	if got := slotsAsStrings(t, p); !equalStrings(got, want) {
+		t.Fatalf("slots = %q, want %q", got, want)
+	}
+	if _, err := Wrap(p.buf); err != nil {
+		t.Fatalf("Wrap after InsertAt: %v", err)
+	}
+}
+
+func TestInsertAtBadPosition(t *testing.T) {
+	p := newPage()
+	p.InsertAt(0, []byte("a"))
+	for _, i := range []int{-1, 2} {
+		if err := p.InsertAt(i, []byte("x")); !errors.Is(err, ErrBadSlot) {
+			t.Fatalf("InsertAt(%d) error = %v, want ErrBadSlot", i, err)
+		}
+	}
+}
+
+func TestRemoveAtShiftsSlots(t *testing.T) {
+	p := newPage()
+	for i, r := range []string{"alice", "bob", "carol", "erin"} {
+		p.InsertAt(i, []byte(r))
+	}
+	if err := p.RemoveAt(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RemoveAt(2); err != nil { // erin, now at 2
+		t.Fatal(err)
+	}
+	want := []string{"alice", "carol"}
+	if got := slotsAsStrings(t, p); !equalStrings(got, want) {
+		t.Fatalf("slots = %q, want %q", got, want)
+	}
+	if err := p.RemoveAt(2); !errors.Is(err, ErrBadSlot) {
+		t.Fatalf("RemoveAt(2) error = %v, want ErrBadSlot", err)
+	}
+	// The removed slots' bytes are zeroed, so the slot array really shrank.
+	for b := slotPos(2); b < slotPos(4); b++ {
+		if p.buf[b] != 0 {
+			t.Fatalf("byte %d = %#x after RemoveAt, want 0", b, p.buf[b])
+		}
+	}
+}
+
+// TestInsertAtCompacts fills a page, removes records from the middle, and
+// checks that InsertAt reuses their space by compacting, keeping the order.
+func TestInsertAtCompacts(t *testing.T) {
+	p := newPage()
+	rec := bytes.Repeat([]byte("x"), 96) // 96 + 4-byte slot = 100 per record
+	n := 0
+	for {
+		r := append([]byte{byte(n)}, rec...)
+		if err := p.InsertAt(n, r); err != nil {
+			if !errors.Is(err, ErrPageFull) {
+				t.Fatal(err)
+			}
+			break
+		}
+		n++
+	}
+	if err := p.RemoveAt(5); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RemoveAt(5); err != nil {
+		t.Fatal(err)
+	}
+	big := append([]byte{0xFF}, bytes.Repeat([]byte("y"), 150)...)
+	if err := p.InsertAt(5, big); err != nil {
+		t.Fatalf("InsertAt after RemoveAt: %v", err)
+	}
+	got, _ := p.Get(5)
+	if !bytes.Equal(got, big) {
+		t.Fatal("slot 5 does not hold the new record")
+	}
+	for i := range p.NumSlots() {
+		r, _ := p.Get(i)
+		want := byte(i)
+		switch {
+		case i == 5:
+			continue
+		case i > 5:
+			want = byte(i + 1) // two removed, one added
+		}
+		if r[0] != want {
+			t.Fatalf("slot %d starts with %d, want %d", i, r[0], want)
+		}
+	}
+}

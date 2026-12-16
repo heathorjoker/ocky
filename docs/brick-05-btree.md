@@ -1,13 +1,13 @@
 # Brick 5: B+ tree
 
-**Branch:** `Brick5` · **Status:** in progress
+**Branch:** `Brick5` · **Code:** `btree/node.go`, `page/page.go` · **Status:** in progress
 
 ## Plan
 
 Small steps; each one is explained first, then built, tested and committed.
 
 1. What a B+ tree is and how a lookup walks it ✅
-2. Node layout: a B+ tree node on a slotted page, records kept sorted by key
+2. Node layout: a B+ tree node on a slotted page, records kept sorted by key ✅
 3. A tree of one leaf: `Get` and `Put` with binary search inside the page
 4. Leaf split: a full leaf splits in two and a root node appears above them
 5. Inner nodes: lookups walk down several levels; inner nodes split too, and
@@ -75,6 +75,8 @@ independently, and cuts the reads to 3 or 4.
 
 `Get("erin")`:
 
+![Looking up erin: root page 9, then leaf page 5](img/btree-lookup.svg)
+
 1. Read the root, page 9. `erin` is ≥ `dave` and < `kate`: go to the middle
    child, page 5.
 2. Read page 5. It is a leaf: binary search its sorted keys, find `erin`,
@@ -131,3 +133,326 @@ B+ trees (often just called "B-trees").
 | slotted page | the inside of a node: each record (leaf: key + value; inner: key + child page ID) in a slot |
 | slots | kept **sorted by key**, so binary search works on slot numbers, while the record bytes stay wherever they landed |
 | `ErrPageFull` | the signal to **split** the node (step 4) |
+
+## Where the data lives: now and later
+
+The page code from brick 4 exists and is tested, but the running database
+does not use it yet. This is what changes:
+
+```mermaid
+flowchart LR
+  subgraph now["Today (bricks 1-3)"]
+    direction TB
+    S1["shell: set / get"] --> M["map in RAM<br/>every key"]
+    S1 -->|"every change"| L["log file<br/>append-only"]
+    L -.->|"replay on open"| M
+  end
+  subgraph later["End of brick 5"]
+    direction TB
+    S2["shell: set / get"] --> T["B+ tree"]
+    T --> P["pager"]
+    P --> D["page file<br/>the real data"]
+  end
+  now ==> later
+```
+
+Three things that are easy to mix up:
+
+| | What it holds | Shape on disk |
+|---|---|---|
+| **Log** | the history of changes | records back to back, any length |
+| **Page file** | the current data | fixed 4 KB blocks |
+| **Map** | the current data, in RAM only | not on disk |
+
+The log is **not** stored in pages. And nothing waits for close: every
+`set` is on disk before the shell prints `OK`.
+
+### How real databases do it
+
+The data lives in pages on disk. RAM holds copies of the pages used
+recently, and the WAL is a separate append-only file.
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant R as Page cache (RAM)
+  participant W as WAL (disk)
+  participant D as Data file (disk)
+  U->>R: set name alice
+  R->>W: append the change, wait for disk
+  W-->>U: OK (safe now)
+  Note over R,D: later, many pages at once
+  R->>D: write the changed pages
+  Note over W,D: after a crash, replay the WAL<br/>to redo what the data file missed
+```
+
+So the data can be far bigger than RAM, which a map can never allow.
+Postgres, InnoDB and SQLite (in WAL mode) follow this general pattern.
+Redis is the well-known exception: all data in RAM plus an optional
+append-only file, very close to ocky today.
+
+ocky gets there in pieces: pages and tree (brick 5), page cache (brick 6),
+WAL (a later brick).
+
+## Questions about splitting
+
+### When does a page split?
+
+Nothing is planned ahead. Insert tries, and if the page is full it splits.
+
+![A full leaf splits in two and a root appears above](img/btree-leaf-split.svg)
+
+A new tree is a single leaf, which is also the root. With small records,
+about 200 fit in one page, so a small database has just one level.
+
+### Is the page sorted after every insert?
+
+It never becomes unsorted. Binary search finds the right position, and only
+the small slot array shifts to make room. The record bytes go wherever
+there is free space.
+
+### Why are all leaves at the same depth?
+
+Because the tree only grows at the top:
+
+| Event | What happens | Depth |
+|---|---|---|
+| Insert into a leaf with room | the record goes in | unchanged |
+| A node splits | the new page is a **sibling** on the same level | unchanged |
+| The root splits | a new root appears **above** it | every leaf gets 1 deeper, together |
+
+Nothing is ever added below a leaf, so no path can get longer than another.
+
+### Worked example: 10, 20, 5, 6, 12, 23, 30, 40, 50, 60
+
+Pretend that a node holds at most 3 keys. After the first six inserts:
+
+```mermaid
+flowchart TD
+  R["10 | 20"]:::inner --> A["5 6"]:::leaf
+  R --> B["10 12"]:::leaf
+  R --> C["20 23"]:::leaf
+  classDef inner fill:#dbeafe,stroke:#1f2937,color:#1f2937
+  classDef leaf fill:#dcfce7,stroke:#1f2937,color:#1f2937
+```
+
+Inserting 60 splits a leaf, which overfills the root, so the root splits too:
+
+```mermaid
+flowchart TD
+  R["30"]:::inner --> X["10 | 20"]:::inner
+  R --> Y["50"]:::inner
+  X --> A["5 6"]:::leaf
+  X --> B["10 12"]:::leaf
+  X --> C["20 23"]:::leaf
+  Y --> D["30 40"]:::leaf
+  Y --> E["50 60"]:::leaf
+  classDef inner fill:#dbeafe,stroke:#1f2937,color:#1f2937
+  classDef leaf fill:#dcfce7,stroke:#1f2937,color:#1f2937
+```
+
+(Leaves are also linked left to right, not drawn here.)
+
+- A **leaf** split **copies** a key up: 50 stays in its leaf, because leaves
+  keep every real record.
+- An **inner** split **moves** a key up: 30 is only a signpost, so one copy
+  is enough.
+
+<!-- playground: btree -->
+
+## Step 2: a node on a slotted page
+
+A node is one page. Brick 4's slotted page already fits variable-size
+records into a page, so a node is a slotted page plus a few things the
+slotted page does not have:
+
+1. **What kind of node it is.** A lookup has to know whether to stop
+   (leaf) or keep walking down (inner).
+2. **One extra page ID.** A leaf points to the next leaf (for range scans).
+   An inner node with *n* separator keys has *n + 1* children, so one child
+   has no key of its own: the leftmost one, for keys below the first
+   separator.
+3. **Slots in key order.** Binary search works on slot numbers, so slot 0
+   must hold the smallest key, slot 1 the next, and so on.
+
+### Layout
+
+A small node header goes in front, and the slotted page uses the rest of
+the page's usable bytes:
+
+```
+offset 0   type      1 byte    1 = leaf, 2 = inner
+offset 1   reserved  3 bytes   zeros, room for flags later
+offset 4   link      4 bytes   leaf: next leaf's page ID (0 = none)
+                               inner: leftmost child's page ID
+offset 8   slotted page (brick 4), 4084 bytes
+
+┌──────┬──────┬────────┬───────────── slotted page ──────────────────────┐
+│ type │ rsvd │  link  │ header │ slots (sorted by key) → │ ← records    │
+└──────┴──────┴────────┴────────┴─────────────────────────┴──────────────┘
+  1B     3B      4B
+```
+
+Page ID 0 is the pager's header page, so it can never be a leaf: 0 works
+as "no next leaf".
+
+### Records inside a node
+
+```
+leaf record:   ┌─────────┬─────┬───────┐
+               │ key len │ key │ value │   value length = record length
+               │   2B    │     │       │   − 2 − key length
+               └─────────┴─────┴───────┘
+
+inner record:  ┌─────────┬─────┬──────────┐
+               │ key len │ key │ child ID │   child holds keys ≥ key
+               │   2B    │     │    4B    │   (up to the next separator)
+               └─────────┴─────┴──────────┘
+```
+
+So for the root drawn above, `[ dave | kate ]` with children 2, 5, 7:
+
+```
+link = 2 (keys < dave)
+slot 0: "dave" → 5
+slot 1: "kate" → 7
+```
+
+### Keeping slots sorted
+
+Brick 4's `Insert` puts a record in the first empty slot, so slot order is
+insertion order. A node needs the record in the slot that matches its key.
+Two new methods on the slotted page:
+
+- `InsertAt(i, rec)`: shift slots i, i+1, … one place right (4 bytes each,
+  a small `copy`), then put the record's slot at i. The record bytes
+  themselves do not move.
+- `RemoveAt(i)`: delete the record and shift the later slots one place left,
+  so no empty slots are left in the middle.
+
+This changes what a slot number means. In brick 4 a slot number was a
+stable record ID: (page, slot) always meant the same record. In a node,
+inserting `bob` before `carol` moves `carol` from slot 1 to slot 2. That is
+fine, because the tree finds records by **key**, never by (page, slot).
+SQLite and Postgres index pages work the same way.
+
+Nodes use only `InsertAt` and `RemoveAt`, never `Insert` and `Delete`, so
+the "reuse the first empty slot" rule never breaks the order.
+
+### Finding a key in a node
+
+`search(key)` is a binary search over the slots. It answers two questions
+at once: is the key here, and if not, which slot would it go in?
+
+```
+slots:  0 bob   1 dave   2 kate
+
+search(dave)  → slot 1, found
+search(carol) → slot 1, not found   (carol belongs where dave is now)
+search(zoe)   → slot 3, not found   (after the last one)
+```
+
+In an inner node, `childFor(key)` turns that into a page to visit next: the
+child of the last separator that is ≤ key, or the leftmost child if even
+the first separator is bigger.
+
+### Which key comes first?
+
+Keys are compared as raw bytes, left to right, stopping at the first
+difference (Go's `bytes.Compare`). Values are never compared.
+
+| Compare | Result | Why |
+|---|---|---|
+| `dave`, `dan` | `dan` first | `n` is smaller than `v` |
+| `dan`, `dana` | `dan` first | same so far, and shorter |
+| `Bob`, `alice` | `Bob` first | capitals have smaller byte values |
+| `10`, `9` | `10` first | as text, `1` is smaller than `9` |
+
+Databases with typed columns use a comparator per type. ocky's keys are all
+text until it gets a query language.
+
+### How big can a record be?
+
+A record plus its slot may use at most a quarter of the node: 1,016 bytes
+for the record. Then a full node can always be split into two halves that
+both have room. Bigger ones get `ErrRecordTooLarge`. (Storing them anyway
+needs overflow pages, see [later ideas](later.md).)
+
+### Design questions
+
+- **Why not keep the extra page ID as a record?** It could be, for
+  example, a slot with an empty key, which sorts first. But then every
+  binary search has to skip it, and a leaf's next-leaf link is not a key
+  at all. A fixed header field is simpler. SQLite does the same: its page
+  header stores the node type and one extra child pointer (the rightmost,
+  not the leftmost).
+- **Why 2 bytes for the key length?** Keys must fit in a page anyway (no
+  overflow pages yet), and every other length in the page is a uint16.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestInsertAtKeepsOrder` | records inserted in any order, slots stay sorted |
+| `TestInnerExactBytes` | the exact bytes of the root `[ dave \| kate ]` |
+| `TestChildFor` | which page each key is sent to |
+| `TestByteOrder` | `10` before `9`, `Bob` before `alice` |
+| `TestNodeThroughPager` | a node written to a file and read back still works |
+
+There is no tree yet: nothing connects one node to another. That starts in
+step 3.
+
+## More questions and answers
+
+### Is only one page in RAM at a time?
+
+No. Pages are **read** one at a time, because ocky only learns which page
+comes next by looking inside the current one. Several can stay in RAM
+together. Until the page cache (brick 6), they are dropped after each
+lookup.
+
+### How does a lookup know which page is the root?
+
+Its number is stored in page 0, which is always at the start of the file.
+The root moves: it starts as the first leaf, and every root split puts a
+new page on top. Page 0 gets the root's number in step 6.
+
+SQLite avoids this: its root stays on the same page, and a split moves the
+root's contents to new pages instead.
+
+### What if an updated value no longer fits?
+
+```mermaid
+flowchart TD
+  A["update erin with a longer value"] --> B{"fits in the<br/>free gap?"}
+  B -->|yes| C["write it there,<br/>old record becomes a hole"]
+  B -->|no| D{"fits if the holes<br/>are counted?"}
+  D -->|yes| E["compact the page,<br/>then write it"]
+  D -->|no| F["split the page"]
+```
+
+The key did not change, so erin's place in the order stays the same. (The
+write comes in step 3, the split in step 4.)
+
+### Aren't writes slow if each one waits for the log?
+
+The wait is the **fsync**: the disk confirming the data would survive a
+power cut. The log keeps it small, one append instead of several whole
+pages in different places.
+
+Busy databases also share it. Writes that arrive while one fsync is running
+queue up, and the next fsync covers all of them. This is **group commit**:
+
+```mermaid
+sequenceDiagram
+  participant A as Asha
+  participant B as Ben + Chen + Dia
+  participant L as Log (disk)
+  A->>L: fsync 1
+  B->>B: arrive meanwhile, queue up
+  L-->>A: OK
+  B->>L: fsync 2, once for all three
+  L-->>B: OK
+```
+
+ocky does one fsync per `set` today.

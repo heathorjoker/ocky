@@ -35,6 +35,9 @@ log: drop overwritten and deleted values (Brick 2, postponed). For a
 slotted page: slide live records together so the holes join the free gap
 (Brick 4).
 
+**Comparator**: the rule that says which of two keys comes first. ocky compares
+raw bytes. (Brick 5)
+
 **Copy-on-write (CoW) B+ tree**: a B+ tree that never overwrites pages;
 a change writes new copies of the page and every page above it, then
 switches the root. LMDB, BoltDB. (Brick 4)
@@ -124,6 +127,9 @@ create new versions. (Brick 1)
 
 **`O_APPEND`**: file flag that forces every write to the end of the file.
 (Brick 2)
+
+**Node header**: the 8 bytes in front of a B+ tree node: leaf or inner, plus one
+page ID (next leaf, or leftmost child). (Brick 5)
 
 **Overflow page**: a page holding part of a value too big for one page.
 (Brick 4)

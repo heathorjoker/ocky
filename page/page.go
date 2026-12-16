@@ -245,6 +245,55 @@ func (p Page) checkSlot(i int) error {
 	return nil
 }
 
+// InsertAt stores rec in a new slot at position i, shifting slots i, i+1,
+// ... one place to the right. Only the 4-byte slots move; the record bytes
+// stay where they are.
+//
+// This is for callers that keep slots in an order of their own, such as a
+// B+ tree node keeping them sorted by key. Unlike Insert it never reuses an
+// empty slot, and it changes the slot numbers of every record after i, so
+// (page, slot) is no longer a stable record ID for those records. Mixing it
+// with Insert and Delete on the same page breaks the order; use RemoveAt.
+//
+// i may be NumSlots(), to append.
+func (p Page) InsertAt(i int, rec []byte) error {
+	n := p.NumSlots()
+	if i < 0 || i > n {
+		return fmt.Errorf("%w: insert at %d, page has %d", ErrBadSlot, i, n)
+	}
+	need := len(rec) + slotSize
+	if free := p.FreeSpace(); need > free {
+		return fmt.Errorf("%w: need %d bytes, %d free", ErrPageFull, need, free)
+	}
+	if need > p.gap() {
+		p.Compact()
+	}
+	off := p.freeEnd() - len(rec)
+	copy(p.buf[off:], rec)
+	p.setFreeEnd(off)
+	// Open a hole at slot i by moving slots i..n-1 one slot to the right.
+	copy(p.buf[slotPos(i+1):slotPos(n+1)], p.buf[slotPos(i):slotPos(n)])
+	p.setNumSlots(n + 1)
+	p.setSlot(i, off, len(rec))
+	return nil
+}
+
+// RemoveAt deletes the record in slot i and shifts the later slots one place
+// to the left, so no empty slot is left behind and the remaining slots keep
+// their order. The record's bytes become a hole, as with Delete.
+//
+// It is the counterpart of InsertAt: it renumbers every record after i.
+func (p Page) RemoveAt(i int) error {
+	if err := p.checkSlot(i); err != nil {
+		return err
+	}
+	n := p.NumSlots()
+	copy(p.buf[slotPos(i):slotPos(n-1)], p.buf[slotPos(i+1):slotPos(n)])
+	clear(p.buf[slotPos(n-1):slotPos(n)])
+	p.setNumSlots(n - 1)
+	return nil
+}
+
 // --- raw field access -------------------------------------------------
 
 func (p Page) setNumSlots(n int) {
