@@ -82,3 +82,15 @@ The dump tool shows the root's page number but not what is inside a B+ tree
 node: it expects a plain slotted page without the 8-byte node header. Teach
 it leaf and inner nodes, and perhaps draw the whole tree. Useful from brick 5,
 step 9, when the shell starts writing trees.
+
+## Free list
+
+When two tree nodes merge, one page is left over and nothing points to it.
+A free list in page 0 would remember such pages so that `Allocate` can hand
+them out again instead of growing the file.
+
+- **Why later:** it only wastes space. Reusing a page too early is worse: if
+  the program is killed while something still points to it, the tree reads
+  somebody else's records.
+- **When:** once the WAL makes "merge and free the page" one step that either
+  happens completely or not at all.

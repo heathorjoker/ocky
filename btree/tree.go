@@ -12,7 +12,7 @@ import (
 // deeper is following damaged page IDs in a circle.
 const maxDepth = 32
 
-// ErrNotFound is returned by Get when the key is not in the tree.
+// ErrNotFound is returned by Get and Delete when the key is not in the tree.
 var ErrNotFound = errors.New("key not found")
 
 // Pages is where a tree keeps its nodes. *pager.Pager is the real one; tests
@@ -34,8 +34,9 @@ type Pages interface {
 //
 // It starts as a single leaf, which is also the root. A full node splits in
 // two and hands a separator key to its parent, which may have to split too.
-// When the root splits, a new root is put above it: the tree only ever grows
-// at the top, so every leaf is always at the same depth.
+// When the root splits, a new root is put above it. Deletes merge nearly
+// empty nodes and remove a root that has one child left. The tree only ever
+// grows and shrinks at the top, so every leaf is always at the same depth.
 //
 // A Tree is not safe for use from several goroutines at once.
 type Tree struct {

@@ -1,6 +1,6 @@
 # Brick 5: B+ tree
 
-**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/split.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
+**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/split.go`, `btree/delete.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
 
 ## Plan
 
@@ -13,7 +13,7 @@ Small steps; each one is explained first, then built, tested and committed.
 5. Inner nodes: lookups walk down several levels; inner nodes split too, and
    the tree grows taller ✅
 6. The root page ID saved in the file, so the tree survives a restart ✅
-7. Delete
+7. Delete: nearly empty pages merge and the tree can shrink again ✅
 8. Range scans: walking the linked leaves in key order
 9. The shell switches from the log store to the B+ tree
 
@@ -701,3 +701,81 @@ sequenceDiagram
 ```
 
 ocky does one fsync per `set` today.
+
+## Step 7: delete
+
+Deleting starts like a lookup: walk to the leaf, then take the record out.
+Most of the time that is all, and one page is written. The rest of this step
+is about leaves that become nearly empty.
+
+```mermaid
+flowchart TD
+  A["take the record<br/>out of the leaf"] --> B{"page less than<br/>a quarter full?"}
+  B -->|no| C["done: write the<br/>changed pages"]
+  B -->|yes| D{"does it fit together<br/>with a neighbor?"}
+  D -->|no| C
+  D -->|yes| E["merge the two, remove the<br/>sign between them"]
+  E --> F["look at the parent,<br/>it lost a sign"]
+  F --> B
+```
+
+### Merging is a split played backwards
+
+```
+before:            [ dave | kate ]
+                  /       |       \
+            [alice]    [dave]    [kate lena mia]
+               2         5           7
+
+after:             [ kate ]
+                  /        \
+        [alice dave]        [kate lena mia]
+              2                  7              page 5 is not used any more
+```
+
+| | Split | Merge |
+|---|---|---|
+| Leaves | a copy of a key goes up | that sign is thrown away |
+| Inner nodes | the middle sign moves up | the sign comes back down |
+| Root | a new root on top | a root with one child is removed |
+
+The last row is why all leaves stay equally deep: the tree grows and shrinks
+only at the top.
+
+### A deleted key can stay behind as a sign
+
+Delete `kate` in the picture above and the leaf loses it, but the root still
+says `[ kate ]`. That is fine. A sign only has to separate smaller keys from
+bigger ones; it does not have to exist. A search for `kate` walks to the leaf
+and correctly finds nothing.
+
+### Design questions
+
+- **Why merge below a quarter and not below half?** A split leaves two pages
+  about half full. With a limit of half, deleting and adding the same key
+  could merge and split the same pages again and again. `TestNoMergeSplitLoop`
+  guards this.
+- **What if the neighbors are too full to merge with?** Then the page stays
+  nearly empty. Textbooks move some records over from the neighbor instead.
+  That keeps every page at least half full, but costs more writes and changes
+  signs in the parent. Postgres is even lazier than ocky: it only removes
+  pages that are completely empty.
+- **In which order are the pages written?** From the leaf up, the opposite of
+  a split. First the surviving page gets all the records, then the parent
+  stops pointing to the other one. A program killed in between loses nothing,
+  apart from perhaps the key that was being deleted. As with a split, a file
+  left halfway is safe to read but not to keep writing to, until the WAL.
+
+### What it does not do yet
+
+The page left over by a merge is never used again, so the file does not
+shrink. That needs a list of free pages, see [later ideas](later.md).
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestDeletedKeyStaysAsSeparator` | a deleted key still works as a sign |
+| `TestDeleteAll` | a tree of four or more levels shrinks back to one empty leaf |
+| `TestRandomMix` | inserts, updates and deletes compared with a map |
+| `TestDeleteStoppedHalfway` | a `Delete` killed after any write loses no other record |

@@ -86,10 +86,7 @@ func cutInner(recs [][]byte) int {
 // bytes before record i, the bytes of record i, and the bytes from record i
 // to the end.
 func evenest(recs [][]byte, first, last int, cost func(left, at, right int) int) int {
-	total := 0
-	for _, r := range recs {
-		total += entrySize(r)
-	}
+	total := entriesSize(recs)
 	best, bestCost := first, -1
 	left := 0
 	for i, r := range recs {

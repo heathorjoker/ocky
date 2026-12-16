@@ -114,8 +114,8 @@ func checkTree(t *testing.T, tree *Tree) (levels int, keys []string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n.numKeys() == 0 && id != tree.Root() {
-			t.Fatalf("page %d is empty", id)
+		if n.numKeys() == 0 && n.typ() == Inner && id == tree.Root() {
+			t.Fatalf("root %d has only one child", id)
 		}
 		var prev []byte
 		for i := range n.numKeys() {

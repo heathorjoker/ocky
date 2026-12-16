@@ -75,8 +75,11 @@ const _ = uint(minRecordsPerNode - 2)
 
 // maxRecordSize returns the biggest record allowed in a node of usable bytes.
 func maxRecordSize(usable int) int {
-	return (usable-nodeHeaderSize-pageHeaderSize)/minRecordsPerNode - slotSize
+	return capacity(usable)/minRecordsPerNode - slotSize
 }
+
+// capacity returns how many bytes a node has for records and their slots.
+func capacity(usable int) int { return usable - nodeHeaderSize - pageHeaderSize }
 
 var (
 	// ErrCorruptNode means a page does not hold a valid node: an unknown
@@ -197,16 +200,22 @@ func (n node) search(key []byte) (int, bool, error) {
 	return lo, false, nil
 }
 
-// childFor returns the child of an inner node to follow when looking for
-// key: the child of the last separator <= key, or the leftmost child if
-// key is smaller than every separator.
-func (n node) childFor(key []byte) (pager.PageID, error) {
+// childIndex returns the slot of the last separator <= key, or -1 if key is
+// smaller than every separator. That slot's child (-1: the leftmost child)
+// is the one that can hold key.
+func (n node) childIndex(key []byte) (int, error) {
 	i, found, err := n.search(key)
+	if err == nil && !found {
+		i-- // search gave the first bigger separator; we want the one before
+	}
+	return i, err
+}
+
+// childFor returns the child of an inner node to follow when looking for key.
+func (n node) childFor(key []byte) (pager.PageID, error) {
+	i, err := n.childIndex(key)
 	if err != nil {
 		return 0, err
-	}
-	if !found {
-		i-- // search gave the first bigger separator; we want the one before
 	}
 	if i < 0 {
 		return n.link(), nil
@@ -242,6 +251,14 @@ func nodeWith(usable int, t NodeType, recs [][]byte) (node, error) {
 
 // entrySize is what a record takes up in a page, its slot included.
 func entrySize(rec []byte) int { return len(rec) + slotSize }
+
+func entriesSize(recs [][]byte) int {
+	total := 0
+	for _, r := range recs {
+		total += entrySize(r)
+	}
+	return total
+}
 
 // checkSize returns an error unless key and value make a record of at most
 // limit bytes. The key alone must also fit in an inner record, because a
