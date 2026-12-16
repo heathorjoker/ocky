@@ -63,7 +63,7 @@ The `ocky` program keeps working as it does now until the last step.
    in RAM instead of going to the file one by one ✅
 4. Commit: the pages and a commit mark go to the log, then one fsync, then `OK` ✅
 5. Reading: the newest copy of a page wins, from the log or else from the file ✅
-6. Checkpoint: copy pages into the database file, then empty the log
+6. Checkpoint: copy pages into the database file, then empty the log ✅
 7. Recovery: when ocky starts, finish what the log still holds
 8. Power-cut tests: a pretend disk that loses, reorders and tears writes
 9. The `ocky` program uses it (and a new database file gets its name synced,
@@ -359,8 +359,67 @@ A read starts at the top and goes down until it finds the page.
 
 ### What it cannot do yet
 
-Nothing ever leaves the log, so it only grows. Step 6, the checkpoint, copies
-the newest pages into the database file and empties it.
+Nothing ever leaves the log, so it only grows. Step 6 solves that.
+
+## Step 6: the checkpoint
+
+Every change goes to the log, so the log grows. A checkpoint moves the pages
+where they belong and empties it:
+
+```mermaid
+flowchart LR
+  A["1. copy the newest<br/>version of each page"] --> B["2. fsync the<br/>database file"]
+  B --> C["3. empty the log"]
+```
+
+**The order is everything.** The log is emptied only when the database file is
+safely on disk. Look at what each moment would leave behind:
+
+| The power goes out… | Database file | Log | Anything lost? |
+|---|---|---|---|
+| during 1 | some new pages, some old, perhaps one half-written | complete | no, all pages can be copied again |
+| during 2 | the disk has saved some of it | complete | no, same |
+| during 3 | complete | old, empty or half-started | no, the file has everything |
+
+Emptying the log first would be deadly: a power cut right after it, and the
+changes exist nowhere.
+
+### When does it happen?
+
+- When the log holds 1,000 page copies, about 4 MB.
+- When the database is closed. Then the database file alone is complete.
+
+### It saves work
+
+If 50 changes all touched page 1, the log has 50 copies of it. The checkpoint
+copies only the newest: **1 write instead of 50**. The pages are also written in
+order, front to back, instead of jumping around.
+
+### Design questions
+
+- **What if a checkpoint fails,** say because the disk is full? The log keeps
+  everything, and reads go on using it. The `set` that happened to start the
+  checkpoint still gets its `OK`, because it is safe in the log. A later one
+  tries again.
+- **Why does a second try write all pages again,** also those that were already
+  copied? After a failed fsync, nobody knows which pages the disk really saved.
+- **Why does the emptied log get a new random id?** Every checksum builds on it.
+  If old bytes ever show up behind the new header, they do not fit and are
+  ignored.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestAutomaticCheckpoint` | 1,500 changes with a tiny limit: the log stays small, and the database file alone is complete after each checkpoint |
+| `TestStoppedCheckpoint` | a checkpoint stopped at every single point, with a half-written page: nothing is lost |
+| `TestCheckpointOrder` | the log is not touched before the file is synced |
+| `TestCheckpointOnlyNewest` | 50 changes to one page, 1 write |
+
+### What it cannot do yet
+
+If **page 0** is the half-written one, ocky refuses to open the database file,
+although the log has a good copy. Step 7 takes care of that.
 
 ## Questions to think about
 

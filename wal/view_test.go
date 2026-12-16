@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"path/filepath"
 	"testing"
@@ -39,6 +40,7 @@ func openDB(t *testing.T, path string) *walDB {
 	if db.view, err = NewView(db.pg, db.log); err != nil {
 		t.Fatal(err)
 	}
+	db.view.limit = math.MaxInt // tests ask for checkpoints themselves
 	db.b = NewBasket(db.view)
 	if db.tree, err = btree.Open(db.b); err != nil {
 		t.Fatal(err)

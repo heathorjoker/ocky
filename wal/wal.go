@@ -181,6 +181,30 @@ func syncDir(dir string) error {
 	return d.Sync()
 }
 
+// Reset empties the log and starts it again with a new id. Everything in it
+// must be safe in the database file by then.
+//
+// The empty file is synced before the new header is written. So after a power
+// cut the log is the complete old one, or empty, or has an unfinished header,
+// but never a mix of old and new.
+//
+// After an error the log takes no more changes until it is opened again.
+func (l *Log) Reset() error {
+	err := l.f.Truncate(0)
+	if err == nil {
+		err = l.f.Sync()
+	}
+	if err == nil {
+		err = l.writeHeader()
+	}
+	if err != nil {
+		l.failed = err
+		return fmt.Errorf("empty the write-ahead log: %w", err)
+	}
+	l.changes, l.dropped = nil, 0
+	return nil
+}
+
 // readHeader checks the header. It returns false if the log was never
 // started: the file is new, or the power went out while the header was being
 // written. Nothing can have been committed to such a log.

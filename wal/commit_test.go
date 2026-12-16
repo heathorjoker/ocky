@@ -35,6 +35,11 @@ func (d *badDisk) WriteAt(p []byte, off int64) (int, error) {
 	return d.file.WriteAt(p, off)
 }
 
+func (d *badDisk) Truncate(size int64) error {
+	d.calls = append(d.calls, "truncate")
+	return d.file.Truncate(size)
+}
+
 func (d *badDisk) Sync() error {
 	d.calls = append(d.calls, "sync")
 	if d.syncErr != nil {
