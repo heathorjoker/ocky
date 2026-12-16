@@ -2,7 +2,10 @@
 
 A database built from scratch, brick by brick, for learning.
 
-**Study notes:** [docs/](docs/README.md) explains every concept, design choice and question, brick by brick.
+## [📖 Read the study notes](https://heathorjoker.github.io/ocky/)
+
+Every concept, design choice and question, brick by brick, with diagrams and
+interactive playgrounds. The same notes as plain Markdown are in [docs/](docs/README.md).
 
 ## Run
 

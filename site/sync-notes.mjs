@@ -20,6 +20,10 @@ const src = path.join(here, '../docs');
 const out = path.join(here, 'src/content/docs');
 const images = path.join(here, 'public/img');
 
+// On GitHub Pages the site lives under /<repo name>, so links need that in
+// front. The publish workflow sets NOTES_BASE; on your own machine it is empty.
+export const base = (process.env.NOTES_BASE ?? '').replace(/\/$/, '');
+
 // Where a note lands on the site, without the .md ending.
 function route(file) {
   const name = path.basename(file, '.md');
@@ -35,7 +39,7 @@ records until page 1 is full and the file grows, then delete one and insert
 another to see the space used again.
 
 <ocky-pages-playground class="not-content"></ocky-pages-playground>
-<script type="module" src="/playground/pages-playground.js"></script>
+<script type="module" src="${base}/playground/pages-playground.js"></script>
 `,
   btree: `## Try it: grow a B+ tree
 
@@ -43,7 +47,7 @@ Real pages are 4 KB, too big to fill by hand. Here they are tiny, so a few
 records are enough to make a page split.
 
 <ocky-btree-playground class="not-content"></ocky-btree-playground>
-<script type="module" src="/playground/btree-playground.js"></script>
+<script type="module" src="${base}/playground/btree-playground.js"></script>
 `,
 };
 
@@ -51,9 +55,9 @@ function toPage(file, text) {
   const body = text
     .replace(/\]\(([\w-]+\.md)(#[^)]*)?\)/g, (_, note, hash = '') => {
       const to = route(note);
-      return `](/${to === 'index' ? '' : to.toLowerCase() + '/'}${hash})`;
+      return `](${base}/${to === 'index' ? '' : to.toLowerCase() + '/'}${hash})`;
     })
-    .replace(/\]\(img\//g, '](/img/')
+    .replace(/\]\(img\//g, `](${base}/img/`)
     .replace(/^<!-- playground: (\w+) -->$/gm, (line, name) => playgrounds[name] ?? line);
 
   // Keep a title block the note already has (Obsidian "properties").

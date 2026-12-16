@@ -1,9 +1,12 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import mermaid from 'astro-mermaid';
-import notes from './sync-notes.mjs';
+import notes, { base } from './sync-notes.mjs';
 
 export default defineConfig({
+  // Set by .github/workflows/notes.yml when publishing to GitHub Pages.
+  site: process.env.NOTES_SITE,
+  base: base || '/',
   devToolbar: { enabled: false },
   integrations: [
     notes(),
