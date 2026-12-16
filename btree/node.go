@@ -56,12 +56,13 @@ const (
 	nodeHeaderSize = 8 // type(1) + reserved(3) + link(4)
 	keyLenSize     = 2
 	childSize      = 4
+	slotSize       = 4 // what the slotted page adds per record
 
 	// maxRecord is the biggest record a node accepts. A record and its
 	// 4-byte slot may take at most a quarter of the node's 4080 bytes (what
 	// is left after the node header and the 4-byte slotted page header), so
 	// a full node can always be split into two halves with room to spare.
-	maxRecord = (pager.UsableSize-nodeHeaderSize-4)/4 - 4
+	maxRecord = (pager.UsableSize-nodeHeaderSize-4)/4 - slotSize
 )
 
 var (
@@ -199,6 +200,60 @@ func (n node) childFor(key []byte) (pager.PageID, error) {
 	}
 	_, child, err := n.innerAt(i)
 	return child, err
+}
+
+// records returns a copy of every record, in slot order.
+func (n node) records() ([][]byte, error) {
+	recs := make([][]byte, n.numKeys())
+	for i := range recs {
+		rec, err := n.page.Get(i)
+		if err != nil {
+			return nil, err
+		}
+		recs[i] = rec
+	}
+	return recs, nil
+}
+
+// nodeWith builds a new node in RAM holding recs, which must be sorted.
+func nodeWith(t NodeType, recs [][]byte) (node, error) {
+	n := initNode(make([]byte, pager.UsableSize), t)
+	for i, rec := range recs {
+		if err := n.page.InsertAt(i, rec); err != nil {
+			return node{}, err
+		}
+	}
+	return n, nil
+}
+
+// entrySize is what a record takes up in a page, its slot included.
+func entrySize(rec []byte) int { return len(rec) + slotSize }
+
+// roomFor returns page.ErrPageFull unless an inner node has room for one
+// more separator key and its child.
+func (n node) roomFor(sep []byte) error {
+	need := keyLenSize + len(sep) + childSize + slotSize
+	if free := n.page.FreeSpace(); need > free {
+		return fmt.Errorf("inner node: %w: need %d bytes, %d free", page.ErrPageFull, need, free)
+	}
+	return nil
+}
+
+// addChild adds a separator to an inner node: child holds the keys from sep
+// up to the next separator.
+func (n node) addChild(sep []byte, child pager.PageID) error {
+	i, found, err := n.search(sep)
+	if err != nil {
+		return err
+	}
+	if found {
+		return fmt.Errorf("%w: separator %q already there", ErrCorruptNode, sep)
+	}
+	rec, err := innerRecord(sep, child)
+	if err != nil {
+		return err
+	}
+	return n.page.InsertAt(i, rec)
 }
 
 // checkSize returns an error unless key and value make a record of at most

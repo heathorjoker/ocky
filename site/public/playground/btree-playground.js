@@ -372,7 +372,7 @@ class Playground extends HTMLElement {
     const tree = this.view === 'tree';
     this.shadowRoot.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === this.view));
     this.id$('note').textContent = tree
-      ? 'This is where brick 5 is heading. ocky’s code has the page layout, but not yet the tree that joins the pages, so details can still change.'
+      ? 'ocky’s code can now split a full leaf and put a root above it. Splitting the pages above the leaves comes next, and the ocky shell does not use the tree yet.'
       : 'This is how ocky works now. The same records are in both views.';
     this.id$('tree').hidden = !tree;
     this.id$('log').hidden = tree;

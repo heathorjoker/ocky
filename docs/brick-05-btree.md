@@ -9,7 +9,7 @@ Small steps; each one is explained first, then built, tested and committed.
 1. What a B+ tree is and how a lookup walks it ✅
 2. Node layout: a B+ tree node on a slotted page, records kept sorted by key ✅
 3. A tree of one leaf: `Get` and `Put` with binary search inside the page ✅
-4. Leaf split: a full leaf splits in two and a root node appears above them
+4. Leaf split: a full leaf splits in two and a root node appears above them ✅
 5. Inner nodes: lookups walk down several levels; inner nodes split too, and
    the tree grows taller
 6. The root page ID saved in the file, so the tree survives a restart
@@ -436,6 +436,73 @@ has already removed the old record from the copy.
   stores it in page 0.
 - **Survive a power cut by itself.** `Put` does not fsync; the caller
   decides when to call the pager's `Sync`.
+
+## Step 4: splitting a full leaf
+
+A full leaf no longer stops `Put`. It splits, and the tree grows its first
+second level.
+
+```mermaid
+flowchart TD
+  A["walk from the root<br/>to the right leaf"] --> B{"does the record fit<br/>in the leaf?"}
+  B -->|yes| C["write the leaf"]
+  B -->|no| D["put all records in order,<br/>cut them in two halves"]
+  D --> E{"was the leaf<br/>the root?"}
+  E -->|yes| F["make a new root<br/>above both halves"]
+  E -->|no| G["add a separator<br/>to the parent"]
+```
+
+### What happens to the pages
+
+41 records of 102 bytes, when 40 fit:
+
+```
+before:   page 1: key000 ... key039              (leaf and root)
+
+after:              page 3: [ key020 ]           (new root)
+                   /                  \
+   page 1: key000..key019  →  page 2: key020..key040
+```
+
+- The **left half stays** in the old page, so nothing that points to it has
+  to change.
+- The **right half** gets a new page. Its first key is **copied** up as the
+  separator; the record itself stays in the leaf.
+- The **links** are fixed: old leaf → new leaf → whatever came after.
+
+### Where to cut?
+
+By bytes, not by number of records. One record of 1,000 bytes weighs as much
+as ten of 100, so `cutEvenly` picks the place where the two halves are
+closest in size. No record takes more than a quarter of a page, so both
+halves always fit.
+
+### In which order are the pages written?
+
+The new page first, then the pages that point to it. Everything is prepared
+in RAM before that, and if the parent has no room, `Put` fails before it
+touches the file.
+
+A split writes three pages, though, and a crash between two of those writes
+can still lose records. Only a WAL can fix that, in a later brick.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestFirstSplit` | the 41st record: page 1, page 2 and the new root, page 3 |
+| `TestRandomPuts` | 5,000 inserts and updates in random order match a map |
+| `TestUpdateSplits` | a value that grows can split the page too |
+| `TestFullRoot` | a full root refuses the record and changes nothing |
+
+`checkTree` is used by most of them. It walks the whole tree and checks the
+rules: keys sorted, every key in its parent's range, all leaves equally
+deep, links in order.
+
+### What it cannot do yet
+
+The root does not split, so the tree stops at two levels. With keys of 6
+bytes that is 255 separators, or 256 leaves. Step 5 removes the limit.
 
 ## More questions and answers
 
