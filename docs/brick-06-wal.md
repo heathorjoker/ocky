@@ -1,6 +1,6 @@
 # Brick 6: Write-ahead log
 
-**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go`, `wal/commit.go` · **Status:** in progress
+**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go`, `wal/commit.go`, `wal/view.go` · **Status:** in progress
 
 ## The problem
 
@@ -62,7 +62,7 @@ The `ocky` program keeps working as it does now until the last step.
 3. One change, all its pages: while a `Put` or `Delete` runs, its pages stay
    in RAM instead of going to the file one by one ✅
 4. Commit: the pages and a commit mark go to the log, then one fsync, then `OK` ✅
-5. Reading: the newest copy of a page wins, from the log or else from the file
+5. Reading: the newest copy of a page wins, from the log or else from the file ✅
 6. Checkpoint: copy pages into the database file, then empty the log
 7. Recovery: when ocky starts, finish what the log still holds
 8. Power-cut tests: a pretend disk that loses, reorders and tears writes
@@ -296,8 +296,71 @@ are good for testing, but the real size has to be tested too.
 ### What it cannot do yet
 
 After a commit, the newest pages are in the log, but reads still go to the
-database file, which has the old ones. So the basket can only be emptied
-safely once step 5 teaches ocky to look in the log.
+database file, which has the old ones. Step 5 solves that.
+
+## Step 5: reading the newest copy
+
+After a commit, the newest version of a page is in the log, and the database
+file still has the old one. So every read follows one rule:
+
+```mermaid
+flowchart LR
+  A["read page 7"] --> B{"a copy with a ✓<br/>in the log?"}
+  B -->|yes| C["take the newest one"]
+  B -->|no| D["read the database file"]
+```
+
+Searching the whole log for every read would be slow. So ocky keeps a small
+list in RAM that says where each newest copy is:
+
+```
+log:   [page 1] ✓ [page 1][page 2][page 3][page 0] ✓ [page 2] ✓ [page 1] ⚡
+                     ▲                ▲       ▲          ▲         ▲
+list:  page 1 ───────┘                │       │          │     no ✓: not in
+       page 3 ────────────────────────┘       │          │     the list
+       page 0 ────────────────────────────────┘          │
+       page 2 ───────────────────────────────────────────┘
+```
+
+The list holds **places, not pages**, at most one per page. With a log of
+1,000 page copies, it has at most 1,000 short entries. It is not saved anywhere:
+opening the log reads it from start to end anyway, and that gives the list
+again.
+
+### Three layers
+
+| Layer | Knows |
+|---|---|
+| Basket | the pages of the change that is running |
+| View (new) | the newest complete state: the log laid over the database file |
+| Database file | the state at the last checkpoint |
+
+A read starts at the top and goes down until it finds the page.
+
+### Design questions
+
+- **When does a new copy get into the list?** Only after the fsync. If a commit
+  fails, the list stays as it was, and reads go on giving the old value.
+- **What if a copy in the log is damaged?** Then the read is an error. The
+  database file may have an older version of the page, but quietly giving an old
+  answer is worse than giving none.
+- **What about page 0 and the number of pages?** They are treated the same way:
+  the newest ones in the log count. The file may have far fewer pages than the
+  database.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestReadsFindTheLog` | 1,500 changes that only go to the log, with 15 restarts; everything is found, and the database file has not changed |
+| `TestNewestCommittedCopyWins` | three copies of page 1, the last without a ✓: the second one counts |
+| `TestFailedCommitIsInvisible` | after a failed commit, reads give the old value |
+| `TestDamagedCopyIsAnError` | no quiet fallback to an old page |
+
+### What it cannot do yet
+
+Nothing ever leaves the log, so it only grows. Step 6, the checkpoint, copies
+the newest pages into the database file and empties it.
 
 ## Questions to think about
 

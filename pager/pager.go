@@ -281,15 +281,28 @@ func (p *Pager) checkHeader() error {
 	if err != nil {
 		return err
 	}
+	p.root, err = HeaderRoot(buf)
+	return err
+}
+
+// HeaderRoot checks the usable bytes of a header page and returns the root's
+// page ID stored there, or 0 if there is no tree yet. It is the counterpart
+// of HeaderBytes.
+func HeaderRoot(buf []byte) (PageID, error) {
+	if len(buf) != UsableSize {
+		return 0, fmt.Errorf("header page: %w (got %d bytes, want %d)", ErrBadPageSize, len(buf), UsableSize)
+	}
+	if !bytes.Equal(buf[0:8], []byte(fileMagic)) {
+		return 0, fmt.Errorf("%w: first bytes are %q", ErrNotPageFile, buf[0:8])
+	}
 	if v := binary.BigEndian.Uint32(buf[8:12]); v != fileVersion {
-		return fmt.Errorf("%w: file is version %d, this build reads version %d", ErrUnsupportedVersion, v, fileVersion)
+		return 0, fmt.Errorf("%w: file is version %d, this build reads version %d", ErrUnsupportedVersion, v, fileVersion)
 	}
 	if ps := binary.BigEndian.Uint32(buf[12:16]); ps != PageSize {
-		return fmt.Errorf("%w: file uses %d-byte pages, this build uses %d", ErrPageSizeMismatch, ps, PageSize)
+		return 0, fmt.Errorf("%w: file uses %d-byte pages, this build uses %d", ErrPageSizeMismatch, ps, PageSize)
 	}
 	// Files from before this field existed have zeros here: no tree.
-	p.root = PageID(binary.BigEndian.Uint32(buf[16:20]))
-	return nil
+	return PageID(binary.BigEndian.Uint32(buf[16:20])), nil
 }
 
 // Root returns the page ID of the tree's root as stored in the header page,

@@ -89,8 +89,10 @@ func rebuild(t *testing.T, raw []byte, l *Log) *btree.Tree {
 				t.Fatal(err)
 			}
 			if c.ID == pager.HeaderPage {
-				root := pager.PageID(uint32(data[16])<<24 | uint32(data[17])<<16 | uint32(data[18])<<8 | uint32(data[19]))
-				err = pg.SetRoot(root)
+				var root pager.PageID
+				if root, err = pager.HeaderRoot(data); err == nil {
+					err = pg.SetRoot(root)
+				}
 			} else {
 				err = pg.WritePage(c.ID, data)
 			}
