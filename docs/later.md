@@ -3,16 +3,6 @@
 Things deliberately postponed, with the reason and the moment they start to
 matter.
 
-## Chained checksums and salts
-
-Each record's CRC continues from the previous record's, and each log
-generation gets a random salt stored in every record.
-
-- **Why later:** the main benefit is rejecting stale records left over when a
-  log file is reused. ocky's log is never reused today.
-- **When:** once the log becomes a WAL that is reset after checkpoints
-  (brick 6). See [brick 3](brick-03-crash-safety.md#chained-checksums-better-or-not).
-
 ## `ocky -repair`
 
 A deliberate repair tool for mid-file corruption, which normal startup

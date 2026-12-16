@@ -1,9 +1,6 @@
 # Brick 6: Write-ahead log
 
-**Branch:** `Brick6` · **Code:** not started · **Status:** planned
-
-> This is the plan. Details may change while we build it; each step gets its
-> own section here once it is done.
+**Branch:** `Brick6` · **Code:** `wal/wal.go` · **Status:** in progress
 
 ## The problem
 
@@ -59,9 +56,9 @@ Same idea, smaller job.
 Small steps; each one is explained first, then built, tested and committed.
 The `ocky` program keeps working as it does now until the last step.
 
-1. What a write-ahead log is and why it makes changes safe
+1. What a write-ahead log is and why it makes changes safe ✅
 2. The log file: writing entries with checksums, reading them back, and
-   stopping at the first one that is damaged or unfinished
+   stopping at the first one that is damaged or unfinished ✅
 3. One change, all its pages: while a `Put` or `Delete` runs, its pages stay
    in RAM instead of going to the file one by one
 4. Commit: the pages and a commit mark go to the log, then one fsync, then `OK`
@@ -69,7 +66,8 @@ The `ocky` program keeps working as it does now until the last step.
 6. Checkpoint: copy pages into the database file, then empty the log
 7. Recovery: when ocky starts, finish what the log still holds
 8. Power-cut tests: a pretend disk that loses, reorders and tears writes
-9. The `ocky` program uses it
+9. The `ocky` program uses it (and a new database file gets its name synced,
+   see step 2)
 
 Not in this brick: keeping many pages in RAM (the buffer pool, brick 7), and
 several `set`s that succeed or fail together (transactions, brick 8). Both
@@ -100,7 +98,7 @@ through the log as well, or a power cut could leave them half done.
 | One file or two? | two: `ocky-tree.db` and `ocky-tree.db-wal` | the log can be emptied without touching the pages |
 | When does `set` answer `OK`? | after the log is safely on disk (fsync) | that is the promise the log makes |
 | When is the log emptied? | at about 1,000 pages (4 MB), and when ocky closes | small enough to repair quickly, large enough to save writes |
-| Old entries after emptying? | every new log gets a new number, and entries carry it | leftovers of an older log can never be mistaken for new ones |
+| Old entries after emptying? | every new log gets a random id, and all checksums depend on it | leftovers of an older log can never be mistaken for new ones |
 
 ### What it costs
 
@@ -114,6 +112,86 @@ file gets it only once.
 Postgres saves more by mostly logging what changed inside a page. That makes
 the log smaller but repair more complicated. SQLite logs whole pages, and so
 will ocky.
+
+## Step 2: the log file
+
+The new package `wal` can write a log and read it back. Nothing uses it yet.
+
+```
+┌────────┬────────┬────────┬────────┬────────┬───┬────────┬───┬──────────
+│ header │ page 1 │ page 2 │ page 3 │ page 0 │ ✓ │ page 2 │ ✓ │ ← new entries
+└────────┴────────┴────────┴────────┴────────┴───┴────────┴───┴──────────
+           change 1: a split                       change 2
+```
+
+| Header, 28 bytes | Size | | Entry | Page copy | ✓ commit mark |
+|---|---|---|---|---|---|
+| `OCKYWAL` and a zero | 8 | | kind | 1 byte: `1` | 1 byte: `2` |
+| version | 4 | | number | 4 bytes: which page | 4 bytes: pages in the database |
+| page size | 4 | | contents | 4,092 bytes | none |
+| random log id | 8 | | checksum | 4 bytes | 4 bytes |
+| checksum | 4 | | **total** | **4,101 bytes** | **9 bytes** |
+
+The contents are 4,092 bytes and not 4,096, because the page's own checksum is
+left out. The entry has one already.
+
+### The checksums form a chain
+
+Each checksum is calculated from the entry **and the checksum before it**. The
+first one starts from the header:
+
+```mermaid
+flowchart LR
+  H["header<br/>random id"] -->|checksum| A["page 1"] -->|checksum| B["page 2"] -->|checksum| C["✓"] -->|checksum| D["page 2"]
+```
+
+So an entry is only valid in its own place, right after the entries it was
+written after. If one is missing, nothing behind it fits any more. And because
+each log starts from a different random id, entries left over from an older log
+never fit either.
+
+### Can a ✓ arrive before its pages?
+
+Yes. ocky writes the pages first and then the ✓, but a write only hands the
+bytes to the operating system. When the power goes out, the disk may have
+saved them in another order.
+
+| | Waits for the disk | If the ✓ arrives first |
+|---|---|---|
+| pages, fsync, ✓, fsync | twice | cannot happen |
+| **pages, ✓, fsync** (ocky) | **once** | the chain is broken at the missing page, so the ✓ does not count |
+
+`OK` is answered only after the fsync. So a change that is dropped this way
+never got its `OK`.
+
+### Reading it back
+
+`Open` reads from the start. It remembers the place behind the last ✓ for
+which everything so far was valid. At the first bad entry it stops, and cuts
+the file off at that place.
+
+| `Open` finds | It does |
+|---|---|
+| no file, or an unfinished header | start an empty log |
+| a bad entry, or pages without a ✓ at the end | keep the complete changes, cut off the rest |
+| another kind of file, version or page size | refuse, and change nothing |
+| a damaged header with entries behind it | refuse: it cannot tell what was in there |
+
+### A small trap: the file's name
+
+A file's name is not stored in the file but in its folder. fsync on a new file
+does not always save the name, so after a power cut the file could be gone,
+with every change in it. That is why a new log also syncs its folder. The
+database file itself still needs the same; that comes with step 9.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestCutAnywhere` | the file cut off after every possible number of bytes |
+| `TestDamageAnywhere` | every single byte damaged in turn |
+| `TestDiskSavedCommitFirst` | an intact ✓ after a missing page does not count |
+| `TestLeftoversOfOlderLog` | intact entries of an older log do not count |
 
 ## Questions to think about
 

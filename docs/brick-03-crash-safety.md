@@ -224,7 +224,7 @@ the stored value). CPU cost is the same.
 
 ocky never reuses its file, so the main benefit does not apply yet. Decision:
 add chaining plus salts when the log becomes a WAL that is reset after
-checkpoints.
+checkpoints. (Done in [brick 6](brick-06-wal.md).)
 
 ## Go notes
 

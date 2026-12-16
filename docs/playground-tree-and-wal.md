@@ -39,5 +39,5 @@ of** the database file. So at any moment at least one of the two is complete.
 The tree works like ocky's code in [brick 5](brick-05-btree.md). **The log is
 a plan:** ocky does not have a write-ahead log yet and writes straight into
 the database file. This playground logs whole copies of changed pages, as
-SQLite does. Postgres mostly logs only what changed inside a page, which keeps
+SQLite does. It is being built in [brick 6](brick-06-wal.md). Postgres mostly logs only what changed inside a page, which keeps
 its log smaller.
