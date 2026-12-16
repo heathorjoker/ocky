@@ -34,7 +34,7 @@ previous brick, so the "why" only makes sense in sequence. For each brick:
 2. Persistence (append-only log) ✅
 3. Crash safety (checksums, recovery) ✅
 4. Pages (fixed-size disk blocks, slotted pages) ✅
-5. B+ tree on pages ← in progress ✅
+5. B+ tree on pages ✅
 6. Buffer pool
 7. Transactions
 8. Query language
