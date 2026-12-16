@@ -10,12 +10,12 @@ interactive playgrounds. The same notes as plain Markdown are in [docs/](docs/RE
 ## Run
 
 ```sh
-go run ./cmd/ocky              # uses ./ocky.db
+go run ./cmd/ocky              # uses ./ocky-tree.db
 go run ./cmd/ocky -db my.db    # or pick a file
 ```
 
 ```
-ocky — ocky.db, 0 keys loaded — type 'help' for commands
+ocky — ocky-tree.db — type 'help' for commands
 ocky> set name alice
 OK
 ocky> get name
@@ -25,55 +25,40 @@ name
 ocky> exit
 ```
 
-Data is saved to the file on every write and reloaded on the next start.
+Data is saved to the file on every write.
 
-Commands: `set <key> <value>`, `get <key>`, `del <key>`, `count`, `keys`, `help`, `exit`.
+Commands: `set <key> <value>`, `get <key>`, `del <key>`, `count`,
+`keys`, `keys <from> <to>` (stops before `<to>`), `help`, `exit`.
 
 ## How it stores data
 
-The database file starts with an 8-byte header, followed by records:
+All data is in a B+ tree inside one file. Nothing is loaded at startup: each
+command reads only the pages it needs.
 
-```
-file header:  ┌────────┬─────────┐
-              │ "OCKY" │ version │   magic bytes + format version (1)
-              │   4B   │   4B    │
-              └────────┴─────────┘
+- `pager/`: the file is an array of 4 KB pages. Page N is at byte N × 4096;
+  page 0 is a header (`OCKYPAGE`, version, page size, root page); every page
+  ends with a CRC32-C.
+- `page/`: a slotted page fits variable-size records into one page and
+  numbers them.
+- `btree/`: each tree node is one page. Leaves hold the records in key order
+  and link to the next leaf; the nodes above them say where to go.
+- `store/`: `TreeStore` puts a lock and an fsync around the tree.
 
-record:       ┌───────┬────┬─────────┬─────────┬─────┬───────┐
-              │ crc32 │ op │ key len │ val len │ key │ value │
-              │  4B   │ 1B │   4B    │   4B    │ N B │  M B  │
-              └───────┴────┴─────────┴─────────┴─────┴───────┘
-                      └──── CRC32-C covers all of this ─────┘
-op: 1 = set, 2 = delete. Numbers are big-endian.
-```
-
-The file is never edited in place, only appended to (and fsynced).
-On startup the file is replayed from the beginning to rebuild an in-memory
-map, which serves all reads. Inspect a file with `xxd ocky.db`.
+A key and its value together can be about 1,000 bytes.
 
 ## Crash safety
 
-Every record carries a CRC32-C checksum, so damaged bytes are detected
-instead of being silently loaded. On startup:
+- **Every page has a checksum**, so damaged bytes are reported, not used.
+- **If the program is killed**, every change that was answered with `OK` is
+  still there.
+- **A power cut during a write can damage older data.** Pages are changed in
+  place, and there is no write-ahead log (WAL) yet to repair them.
 
-| What replay finds | Action |
-|---|---|
-| Torn or damaged **last** record (e.g. crash mid-write) | Cut it off, warn, start normally |
-| Damaged record with more data after it | Refuse to open, report the byte offset |
-| Wrong magic bytes or unknown format version | Refuse to open |
+The log from bricks 2 and 3 (`store/log.go`) does survive that. It is not used
+at the moment and will come back as the WAL. Files it wrote cannot be opened
+by the program any more.
 
-Files written before brick 3 (no header, no checksums) are not readable.
-
-## Pages (brick 4, not used by the shell yet)
-
-Brick 4 builds the next storage layer next to the log. The shell above
-still uses the log; brick 5 switches over.
-
-- `pager/`: the file is an array of 4 KB pages. Page N is at byte N × 4096;
-  page 0 is a header (`OCKYPAGE`, version, page size); every page ends with
-  a CRC32-C.
-- `page/`: a slotted page fits variable-size records into one page and
-  numbers them. A record's address is (page, slot).
+## Inside a page
 
 ```
 ┌────────┬──────────────────┬─────── free ───────┬──────────┬──────────┐
@@ -82,7 +67,8 @@ still uses the log; brick 5 switches over.
  numSlots, freeEnd   (offset, length) each        records grow from the end
 ```
 
-Look inside a page file with `ockypage`:
+Look inside a page file with `ockypage` (it cannot show tree nodes yet, only
+plain slotted pages like those of its own demo file):
 
 ```sh
 go run ./cmd/ockypage demo demo.db   # create a sample file
@@ -118,7 +104,7 @@ go test -race ./...
 - [x] 2. Persistence (append-only log)
 - [x] 3. Crash safety (checksums, recovery)
 - [x] 4. Pages (fixed-size disk blocks, slotted pages)
-- [ ] 5. B+ tree on pages
+- [x] 5. B+ tree on pages
 - [ ] 6. Buffer pool
 - [ ] 7. Transactions
 - [ ] 8. Query language

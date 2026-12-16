@@ -438,3 +438,21 @@ func TestRootSurvivesReopen(t *testing.T) {
 		t.Fatalf("read-only SetRoot error = %v, want ErrReadOnly", err)
 	}
 }
+
+// TestOtherFilesAreNotCut opens files that are not page files. Their length
+// is no multiple of a page, but Open must not "repair" them.
+func TestOtherFilesAreNotCut(t *testing.T) {
+	for _, size := range []int{30, PageSize + 100} {
+		path := filepath.Join(t.TempDir(), "log.db")
+		log := append([]byte("OCKY\x00\x00\x00\x01"), bytes.Repeat([]byte("x"), size-8)...)
+		if err := os.WriteFile(path, log, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path); !errors.Is(err, ErrNotPageFile) {
+			t.Fatalf("%d bytes: error = %v, want ErrNotPageFile", size, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, log) {
+			t.Fatalf("%d bytes: Open changed the file (%v)", size, err)
+		}
+	}
+}

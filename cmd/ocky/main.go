@@ -2,7 +2,7 @@
 //
 // Usage:
 //
-//	ocky [-db path]     open (or create) the database file, default ocky.db
+//	ocky [-db path]     open (or create) the database file, default ocky-tree.db
 //
 // Commands:
 //
@@ -10,7 +10,7 @@
 //	get <key>           print a value
 //	del <key>           delete a key
 //	count               number of keys stored
-//	keys                list all keys, sorted
+//	keys [from [to]]    list keys in order, from included, to not
 //	help                show commands
 //	exit                quit
 package main
@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/heathorjoker/ocky/pager"
 	"github.com/heathorjoker/ocky/store"
 )
 
@@ -32,29 +33,32 @@ const helpText = `commands:
   del <key>           delete a key
   count               number of keys stored
   keys                list all keys, sorted
+  keys <from>         list the keys from <from> on
+  keys <from> <to>    the same, but stop before <to>
   help                show this help
   exit                quit`
 
 func main() {
-	path := flag.String("db", "ocky.db", "path to the database file")
+	path := flag.String("db", "ocky-tree.db", "path to the database file")
 	flag.Parse()
 
-	db, err := store.Open(*path)
+	db, err := store.OpenTree(*path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ocky:", err)
+		if errors.Is(err, pager.ErrNotPageFile) {
+			fmt.Fprintln(os.Stderr, "ocky: files made before brick 5 are logs and cannot be opened any more; the file was not changed")
+		}
 		os.Exit(1)
 	}
 	defer db.Close()
 
-	if r := db.Recovery(); r != nil {
-		fmt.Fprintf(os.Stderr, "ocky: warning: recovered from a damaged end of file: %v. "+
-			"Dropped %d bytes from byte %d onward (most likely an unfinished last write).\n",
-			r.Reason, r.DroppedBytes, r.TruncatedAt)
+	if n := db.RecoveredBytes(); n > 0 {
+		fmt.Fprintf(os.Stderr, "ocky: warning: removed an unfinished page (%d bytes) from the end of the file; nothing was stored in it\n", n)
 	}
 
 	in := bufio.NewScanner(os.Stdin)
 
-	fmt.Printf("ocky — %s, %d keys loaded — type 'help' for commands\n", *path, db.Len())
+	fmt.Printf("ocky — %s — type 'help' for commands\n", *path)
 	for {
 		fmt.Print("ocky> ")
 		if !in.Scan() {
@@ -68,7 +72,7 @@ func main() {
 }
 
 // run executes one line of input and reports whether the shell should exit.
-func run(db *store.Store, line string) bool {
+func run(db *store.TreeStore, line string) bool {
 	// SplitN with 3 keeps everything after the key together,
 	// so `set greeting hello world` stores "hello world".
 	parts := strings.SplitN(strings.TrimSpace(line), " ", 3)
@@ -97,6 +101,10 @@ func run(db *store.Store, line string) bool {
 			fmt.Println("(nil)")
 			return false
 		}
+		if err != nil {
+			fmt.Println("error:", err)
+			return false
+		}
 		fmt.Println(v)
 	case "del":
 		if len(parts) != 2 {
@@ -113,14 +121,30 @@ func run(db *store.Store, line string) bool {
 		}
 		fmt.Println("OK")
 	case "count":
-		fmt.Println(db.Len())
-	case "keys":
-		keys := db.Keys()
-		if len(keys) == 0 {
-			fmt.Println("(empty)")
+		n, err := db.Count()
+		if err != nil {
+			fmt.Println("error:", err)
+			return false
 		}
-		for _, k := range keys {
-			fmt.Println(k)
+		fmt.Println(n)
+	case "keys":
+		from, to := "", ""
+		if len(parts) > 1 {
+			from = parts[1]
+		}
+		if len(parts) > 2 {
+			to = parts[2]
+		}
+		found := false
+		err := db.Scan(from, to, func(key, _ string) bool {
+			fmt.Println(key)
+			found = true
+			return true
+		})
+		if err != nil {
+			fmt.Println("error:", err)
+		} else if !found {
+			fmt.Println("(empty)")
 		}
 	case "help":
 		fmt.Println(helpText)

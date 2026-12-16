@@ -1,6 +1,6 @@
 # Brick 5: B+ tree
 
-**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/split.go`, `btree/delete.go`, `btree/scan.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
+**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/split.go`, `btree/delete.go`, `btree/scan.go`, `btree/node.go`, `page/page.go`, `store/treestore.go` · **Status:** done
 
 ## Plan
 
@@ -15,7 +15,7 @@ Small steps; each one is explained first, then built, tested and committed.
 6. The root page ID saved in the file, so the tree survives a restart ✅
 7. Delete: nearly empty pages merge and the tree can shrink again ✅
 8. Range scans: walking the linked leaves in key order ✅
-9. The shell switches from the log store to the B+ tree
+9. The shell switches from the log store to the B+ tree ✅
 
 Not in this brick: making page writes crash-safe. Until the log returns as
 a WAL, a crash in the middle of a page write can tear a page (the checksum
@@ -829,3 +829,73 @@ four pages plus the other leaves that hold them.
 
 The two "stopped halfway" tests now scan as well: after an interrupted split
 or merge, every older record still shows up exactly once.
+
+## Step 9: the ocky program uses the tree
+
+Until now only the tests used the tree. Now the `ocky` program does. The
+commands stay the same; what happens behind them changes:
+
+```mermaid
+flowchart LR
+  subgraph before["before"]
+    direction TB
+    S1["ocky program"] --> M["map in RAM<br/>answers reads"]
+    S1 --> L[("log file<br/>one line per change")]
+    L -.->|"replayed at startup"| M
+  end
+  subgraph now["now"]
+    direction TB
+    S2["ocky program"] --> T["TreeStore<br/>lock + fsync"] --> B["B+ tree"] --> P["pager"] --> F[("page file")]
+  end
+```
+
+| | Log and map | B+ tree |
+|---|---|---|
+| Starting | replays every change ever made | reads page 0 and the root |
+| RAM | all data must fit | a few pages at a time |
+| `get` | a map lookup, no disk | one page per level |
+| `set` | one append | rewrite a page, more when it splits |
+| `keys b h` | not available | walk down once, follow the leaves |
+| `count` | instant | reads every leaf |
+| Power cut | safe | **not safe yet** |
+| Biggest record | megabytes | about 1,000 bytes |
+
+So the tree is not better at everything. The map was faster for reads because
+it had everything in RAM. Brick 6 (buffer pool) gets much of that back by
+keeping the most used pages in RAM.
+
+### Design questions
+
+- **Why does `count` read every leaf?** The tree does not keep a total. It
+  could be stored in page 0, but then every insert would have to write page 0
+  as well. Postgres has the same problem: `SELECT count(*)` reads the rows.
+- **What if a write fails halfway, say on a full disk?** The tree may be left
+  in the middle of a split, which is safe to read but not to change. So after
+  the first failed write, `TreeStore` refuses all further ones. Restarting
+  ocky lifts that; only the WAL can really repair it.
+- **Why is the log code still there?** A WAL is a log of changes. Most of
+  `store/log.go` will be needed again.
+
+### A bug found on the way
+
+The pager cuts an unfinished page off the end of the file when it opens one.
+It did so **before** checking that the file was its own. Opening an old log
+with the new program would have shortened the log first and complained after.
+Now the first bytes are checked before anything is changed
+(`TestOtherFilesAreNotCut`).
+
+### Trying a crash for real
+
+Besides the tests, the program was started eight times, given random `set`
+commands and killed with `kill -9` in the middle. All 1,682 keys that had been
+answered with `OK` were still there afterwards. This shows that a killed
+program loses nothing, not that a power cut is safe.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestTreeStore` | set, overwrite, delete, close, reopen |
+| `TestTreeStoreStopsAfterFailedWrite` | no more changes after a failed write |
+| `TestTreeStoreRefusesLogFile` | an old log is refused and not changed |
+| `TestTreeStoreConcurrent` | several goroutines reading and writing |

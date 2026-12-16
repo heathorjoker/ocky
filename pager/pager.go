@@ -157,6 +157,12 @@ func open(f *os.File, readOnly bool) (*Pager, error) {
 	size := info.Size()
 	p := &Pager{f: f, numPages: uint32(size / PageSize), readOnly: readOnly}
 
+	// Before cutting anything off, make sure this is our file and not, say,
+	// an ocky log that someone passed by mistake.
+	if err := checkStart(f, size); err != nil {
+		return nil, err
+	}
+
 	if partial := size % PageSize; partial != 0 {
 		if readOnly {
 			p.strayBytes = partial // report it, leave the file alone
@@ -184,6 +190,23 @@ func open(f *os.File, readOnly bool) (*Pager, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// checkStart looks only at the first bytes of the file. They must be the
+// magic, or as much of it as was written before a crash: header creation
+// that was interrupted can leave a short file or zeros.
+func checkStart(f *os.File, size int64) error {
+	start := make([]byte, min(size, int64(len(fileMagic))))
+	if _, err := f.ReadAt(start, 0); err != nil {
+		return err
+	}
+	if size < PageSize && bytes.Equal(start, make([]byte, len(start))) {
+		return nil
+	}
+	if !bytes.HasPrefix([]byte(fileMagic), start) {
+		return fmt.Errorf("%w: first bytes are %q", ErrNotPageFile, start)
+	}
+	return nil
 }
 
 // RecoveredBytes reports how many bytes of a partial last page Open cut

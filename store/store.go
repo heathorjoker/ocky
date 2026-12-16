@@ -1,7 +1,10 @@
-// Package store holds ocky's storage engine: the part of the database
+// Package store holds ocky's storage engines: the part of the database
 // that actually keeps keys and values.
 //
-// Every change is appended to a log file on disk (see log.go). The map in
+// TreeStore (treestore.go) is the one the shell uses: a B+ tree on disk.
+// Store is the older one, kept because its log comes back as the WAL.
+//
+// In a Store, every change is appended to a log file on disk (see log.go). The map in
 // memory is only a fast index: on startup it is rebuilt by replaying the log.
 package store
 
