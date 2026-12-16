@@ -105,7 +105,8 @@ go test -race ./...
 - [x] 3. Crash safety (checksums, recovery)
 - [x] 4. Pages (fixed-size disk blocks, slotted pages)
 - [x] 5. B+ tree on pages
-- [ ] 6. Buffer pool
-- [ ] 7. Transactions
-- [ ] 8. Query language
-- [ ] 9. TCP client/server
+- [ ] 6. Write-ahead log
+- [ ] 7. Buffer pool
+- [ ] 8. Transactions
+- [ ] 9. Query language
+- [ ] 10. TCP client/server

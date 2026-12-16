@@ -69,7 +69,7 @@ database. A write blocks everyone, even readers of unrelated keys. Readers
 do not block each other.
 
 That is fine while each operation takes ~100 ns. It hurts once operations
-get slow (disk writes in brick 2) or long (transactions in brick 7).
+get slow (disk writes in brick 2) or long (transactions in brick 8).
 How real databases fix it, from simplest to most advanced:
 
 1. **Sharding / lock striping**: split the data into N maps, each with its

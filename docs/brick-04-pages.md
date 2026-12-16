@@ -49,7 +49,7 @@ file becomes a giant array of pages.
    42": a 4-byte number, one jump to follow.
 3. **Space can be reused in place.** An emptied page goes on a free list and
    gets reused. The log can never do that.
-4. **Caching is simple.** A cache is just "N slots of 4 KB" (brick 6, the
+4. **Caching is simple.** A cache is just "N slots of 4 KB" (brick 7, the
    buffer pool).
 
 ### The price
@@ -169,8 +169,8 @@ another B+ tree sorted by that field, pointing back to the records.
 ```
 brick 4:  file = array of pages                  ← pager
 brick 5:  B+ tree nodes = pages, children = page IDs
-brick 6:  hot pages cached in RAM                ← buffer pool
-later:    log = WAL protecting page writes
+brick 6:  log = WAL protecting page writes
+brick 7:  hot pages cached in RAM                ← buffer pool
 ```
 
 ## The pager

@@ -18,7 +18,7 @@ fanout, no linked leaves. The name is often used loosely for B+ trees.
 (Brick 5)
 
 **Buffer pool**: a cache of disk pages in RAM, managed by the database
-itself. (Brick 6)
+itself. (Brick 7)
 
 **Chained checksum**: each record's checksum continues from the previous
 record's, so it vouches for the whole history. Used by the SQLite WAL.

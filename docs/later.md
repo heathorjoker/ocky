@@ -11,7 +11,7 @@ generation gets a random salt stored in every record.
 - **Why later:** the main benefit is rejecting stale records left over when a
   log file is reused. ocky's log is never reused today.
 - **When:** once the log becomes a WAL that is reset after checkpoints
-  (bricks 4–5). See [brick 3](brick-03-crash-safety.md#chained-checksums-better-or-not).
+  (brick 6). See [brick 3](brick-03-crash-safety.md#chained-checksums-better-or-not).
 
 ## `ocky -repair`
 
@@ -66,7 +66,7 @@ oversized records are refused.
 
 `page.Get` copies the record out of the page. Returning a slice into the
 page buffer saves the copy, but the caller must not keep it after the
-buffer changes. Worth it once a buffer pool (brick 6) holds pages and
+buffer changes. Worth it once a buffer pool (brick 7) holds pages and
 profiling shows the copies matter.
 
 ## Smarter hole reuse in pages

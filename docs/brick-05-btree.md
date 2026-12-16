@@ -191,8 +191,8 @@ Postgres, InnoDB and SQLite (in WAL mode) follow this general pattern.
 Redis is the well-known exception: all data in RAM plus an optional
 append-only file, very close to ocky today.
 
-ocky gets there in pieces: pages and tree (brick 5), page cache (brick 6),
-WAL (a later brick).
+ocky gets there in pieces: pages and tree (brick 5), the WAL
+(brick 6), page cache (brick 7).
 
 ## Questions about splitting
 
@@ -568,7 +568,7 @@ and add pages (the `Pages` interface). The real one is the pager. Tests use
 pages of 64 to 1,000 bytes kept in RAM, where a few hundred records make a
 tree of four or more levels.
 
-The same opening will be useful in brick 6: a page cache can sit between the
+The same opening will be useful in brick 7: a page cache can sit between the
 tree and the pager without the tree noticing.
 
 ### Tests worth reading
@@ -653,7 +653,7 @@ Two things this does **not** solve, both left for the WAL:
 
 No. Pages are **read** one at a time, because ocky only learns which page
 comes next by looking inside the current one. Several can stay in RAM
-together. Until the page cache (brick 6), they are dropped after each
+together. Until the page cache (brick 7), they are dropped after each
 lookup.
 
 ### How does a lookup know which page is the root?
@@ -861,7 +861,7 @@ flowchart LR
 | Biggest record | megabytes | about 1,000 bytes |
 
 So the tree is not better at everything. The map was faster for reads because
-it had everything in RAM. Brick 6 (buffer pool) gets much of that back by
+it had everything in RAM. Brick 7 (buffer pool) gets much of that back by
 keeping the most used pages in RAM.
 
 ### Design questions
