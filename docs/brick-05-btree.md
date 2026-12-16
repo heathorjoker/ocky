@@ -1,6 +1,6 @@
 # Brick 5: B+ tree
 
-**Branch:** `Brick5` · **Code:** `btree/node.go`, `page/page.go` · **Status:** in progress
+**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
 
 ## Plan
 
@@ -8,7 +8,7 @@ Small steps; each one is explained first, then built, tested and committed.
 
 1. What a B+ tree is and how a lookup walks it ✅
 2. Node layout: a B+ tree node on a slotted page, records kept sorted by key ✅
-3. A tree of one leaf: `Get` and `Put` with binary search inside the page
+3. A tree of one leaf: `Get` and `Put` with binary search inside the page ✅
 4. Leaf split: a full leaf splits in two and a root node appears above them
 5. Inner nodes: lookups walk down several levels; inner nodes split too, and
    the tree grows taller
@@ -401,6 +401,41 @@ needs overflow pages, see [later ideas](later.md).)
 
 There is no tree yet: nothing connects one node to another. That starts in
 step 3.
+
+## Step 3: a tree with one leaf
+
+The first real tree. It has a single page, which is both leaf and root, but
+`Put` and `Get` already work on a file instead of a map.
+
+```mermaid
+flowchart LR
+  subgraph G["Get"]
+    direction TB
+    g1["read the leaf page"] --> g2["binary search"] --> g3["return the value"]
+  end
+  subgraph P["Put"]
+    direction TB
+    p1["read the leaf page<br/>into RAM"] --> p2["binary search"]
+    p2 --> p3["key exists? remove<br/>the old record"]
+    p3 --> p4["insert at the<br/>sorted slot"]
+    p4 --> p5["write the page back"]
+  end
+```
+
+### Why does a failed Put not damage the page?
+
+`Put` changes a **copy** in RAM and writes it back only as the last step. If
+the new record does not fit, `Put` returns the error before that step, so the
+file still holds the old page. `TestFullLeaf` checks this with an update that
+has already removed the old record from the copy.
+
+### What it cannot do yet
+
+- **Grow.** A full page gives `ErrPageFull`. Step 4 splits it.
+- **Remember its root.** `Open` has to be told the root's page ID. Step 6
+  stores it in page 0.
+- **Survive a power cut by itself.** `Put` does not fsync; the caller
+  decides when to call the pager's `Sync`.
 
 ## More questions and answers
 
