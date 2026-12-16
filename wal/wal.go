@@ -77,13 +77,25 @@ type Change struct {
 // Log is an open write-ahead log. It is not safe for use from several
 // goroutines at once.
 type Log struct {
-	f        *os.File
+	f        file
 	pageSize int
 	end      int64  // where the next entry goes
 	crc      uint32 // checksum of the last entry, which the next one continues
 
 	changes []Change // found by Open
 	dropped int64
+	failed  error // set when it is unknown what the disk has saved
+}
+
+// file is the part of *os.File the log uses. Tests put a failing disk here.
+type file interface {
+	io.ReaderAt
+	io.WriterAt
+	Name() string
+	Stat() (os.FileInfo, error)
+	Truncate(size int64) error
+	Sync() error
+	Close() error
 }
 
 // Open opens the log at path, or creates an empty one. pageSize is how many
@@ -212,7 +224,7 @@ func (l *Log) scan(size int64) error {
 	at, crc := l.end, l.crc
 	var pages []PageCopy
 	for {
-		kind, err := r.Peek(1)
+		next, err := r.Peek(1)
 		if err == io.EOF {
 			return nil // the end, right after an entry
 		}
@@ -220,7 +232,8 @@ func (l *Log) scan(size int64) error {
 			return err
 		}
 		entry := buf
-		switch kind[0] {
+		kind := next[0] // copied: next is only good until the next read
+		switch kind {
 		case kindPage:
 		case kindCommit:
 			entry = buf[:startSize+crcSize]
@@ -237,11 +250,11 @@ func (l *Log) scan(size int64) error {
 		}
 		crc = storedCRC(entry)
 		number := binary.BigEndian.Uint32(entry[1:])
-		if kind[0] == kindPage {
+		if kind == kindPage {
 			pages = append(pages, PageCopy{ID: pager.PageID(number), offset: at})
 		}
 		at += int64(len(entry))
-		if entry[0] == kindCommit {
+		if kind == kindCommit {
 			l.changes = append(l.changes, Change{Pages: pages, NumPages: number})
 			l.end, l.crc, pages = at, crc, nil
 		}

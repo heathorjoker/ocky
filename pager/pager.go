@@ -250,6 +250,10 @@ func encodeHeader(root PageID) []byte {
 	return buf
 }
 
+// HeaderBytes returns what page 0 holds when the tree's root is root, for a
+// log that keeps copies of changed pages.
+func HeaderBytes(root PageID) []byte { return encodeHeader(root) }
+
 // writeHeader turns a brand-new empty file into a one-page file holding
 // the header page, and makes sure it is on disk.
 func (p *Pager) writeHeader() error {

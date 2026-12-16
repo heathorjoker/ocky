@@ -247,3 +247,35 @@ func TestReadPageDetectsDamage(t *testing.T) {
 		t.Fatalf("error = %v, want ErrDamaged", err)
 	}
 }
+
+// TestRealPageSize reads back pages bigger than the read buffer. The other
+// tests use tiny pages and once missed that they were lost.
+func TestRealPageSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wal")
+	l, err := Open(path, pager.UsableSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for n := range 5 {
+		if _, err := l.AppendPage(pager.PageID(n), bytes.Repeat([]byte{byte(n)}, pager.UsableSize)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.AppendCommit(5); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path, pager.UsableSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if len(again.Changes()) != 1 || len(again.Changes()[0].Pages) != 5 {
+		t.Fatalf("found %+v, want one change with 5 pages", again.Changes())
+	}
+	for n, c := range again.Changes()[0].Pages {
+		if data, err := again.ReadPage(c); err != nil || int(data[0]) != n {
+			t.Fatalf("page %d: %v", n, err)
+		}
+	}
+}

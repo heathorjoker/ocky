@@ -1,6 +1,6 @@
 # Brick 6: Write-ahead log
 
-**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go` · **Status:** in progress
+**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go`, `wal/commit.go` · **Status:** in progress
 
 ## The problem
 
@@ -61,7 +61,7 @@ The `ocky` program keeps working as it does now until the last step.
    stopping at the first one that is damaged or unfinished ✅
 3. One change, all its pages: while a `Put` or `Delete` runs, its pages stay
    in RAM instead of going to the file one by one ✅
-4. Commit: the pages and a commit mark go to the log, then one fsync, then `OK`
+4. Commit: the pages and a commit mark go to the log, then one fsync, then `OK` ✅
 5. Reading: the newest copy of a page wins, from the log or else from the file
 6. Checkpoint: copy pages into the database file, then empty the log
 7. Recovery: when ocky starts, finish what the log still holds
@@ -235,6 +235,69 @@ goes wrong, `Discard` empties it and the change never happened.
 |---|---|
 | `TestBasketHoldsWholeSplit` | a split's pages are all in the basket, and the file has not changed by a single byte |
 | `TestBasketDiscard` | 3,000 changes, every other one thrown away; the tree goes on as if those never happened |
+
+## Step 4: commit
+
+Now the basket goes into the log:
+
+```mermaid
+sequenceDiagram
+  participant T as tree
+  participant B as basket (RAM)
+  participant L as log (disk)
+  T->>B: all pages of one change
+  B->>L: copies of those pages
+  B->>L: page 0, if the root moved
+  B->>L: ✓
+  Note over L: fsync: wait for the disk
+  L-->>T: OK
+```
+
+There is **one** wait for the disk per change, however many pages it has. The
+database file is not touched at all.
+
+### When the disk does not cooperate
+
+| What goes wrong | Is there a ✓? | What ocky does |
+|---|---|---|
+| Writing fails, for example on a full disk | no | answers with an error and goes back to the end of the last change; the log can be used again |
+| Writing works, but fsync fails | perhaps | answers with an error and takes no more changes until the log is opened again |
+
+**Why so strict about a failed fsync?** Because nobody knows what is on the
+disk then: everything, nothing, or a part. Trying again does not help. Some
+systems forget what they could not save, so a second fsync says "fine"
+although data is missing. Postgres learned this the hard way in 2018 and now
+stops and repairs itself from its log instead.
+
+So after a failed fsync the answer is "error", and yet the change may be there
+after a restart. No database can avoid that; it can only avoid saying `OK` too
+early.
+
+### The log alone is enough
+
+The most useful test keeps an **old** copy of the database file, makes 1,500
+random changes, and then builds the newest state from the old copy and the log
+alone. Nothing may be missing or different.
+
+It found a bug in step 2 at once: when reading the log back, pages were lost
+if they were bigger than the read buffer. The earlier tests only used tiny
+32-byte pages and never noticed. `TestRealPageSize` now guards it. Tiny pages
+are good for testing, but the real size has to be tested too.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestCommitOrder` | pages, page 0, ✓, and then exactly one fsync |
+| `TestLogHoldsEverything` | an old database file plus the log gives the newest state |
+| `TestCommitDiskFull` | the disk fills up before each write of a split in turn |
+| `TestCommitSyncFails` | no more changes after a failed fsync |
+
+### What it cannot do yet
+
+After a commit, the newest pages are in the log, but reads still go to the
+database file, which has the old ones. So the basket can only be emptied
+safely once step 5 teaches ocky to look in the log.
 
 ## Questions to think about
 

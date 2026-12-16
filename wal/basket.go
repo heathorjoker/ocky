@@ -56,6 +56,9 @@ func (b *Basket) Root() pager.PageID { return b.root }
 // RootChanged reports whether page 0 has to change too.
 func (b *Basket) RootChanged() bool { return b.root != b.src.Root() }
 
+// Empty reports whether the change did nothing so far.
+func (b *Basket) Empty() bool { return len(b.order) == 0 && !b.RootChanged() }
+
 // Changed returns the pages in the basket, in the order they came in. A page
 // written twice is there once, with its newest contents.
 func (b *Basket) Changed() []pager.PageID { return b.order }
