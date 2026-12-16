@@ -30,8 +30,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/ocnow/ockyDatbase/page"
-	"github.com/ocnow/ockyDatbase/pager"
+	"github.com/heathorjoker/ocky/page"
+	"github.com/heathorjoker/ocky/pager"
 )
 
 // NodeType says whether a node is a leaf or an inner node.

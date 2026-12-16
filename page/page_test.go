@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ocnow/ockyDatbase/pager"
+	"github.com/heathorjoker/ocky/pager"
 )
 
 func newPage() Page {

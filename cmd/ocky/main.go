@@ -23,7 +23,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/ocnow/ockyDatbase/store"
+	"github.com/heathorjoker/ocky/store"
 )
 
 const helpText = `commands:

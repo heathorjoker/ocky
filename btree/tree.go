@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/ocnow/ockyDatbase/pager"
+	"github.com/heathorjoker/ocky/pager"
 )
 
 // ErrNotFound is returned by Get when the key is not in the tree.

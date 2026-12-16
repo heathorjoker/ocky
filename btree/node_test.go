@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ocnow/ockyDatbase/page"
-	"github.com/ocnow/ockyDatbase/pager"
+	"github.com/heathorjoker/ocky/page"
+	"github.com/heathorjoker/ocky/pager"
 )
 
 func newNode(t NodeType) node {

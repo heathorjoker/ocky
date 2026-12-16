@@ -15,8 +15,8 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/ocnow/ockyDatbase/page"
-	"github.com/ocnow/ockyDatbase/pager"
+	"github.com/heathorjoker/ocky/page"
+	"github.com/heathorjoker/ocky/pager"
 )
 
 func main() {
