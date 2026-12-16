@@ -47,7 +47,8 @@ func (t *Tree) Delete(key []byte) error {
 		}
 	}
 
-	root := t.root
+	oldRoot := t.Root()
+	root := oldRoot
 	if level == 0 { // the change reached the root
 		top := path[0]
 		for top.node.typ() == Inner && top.node.numKeys() == 0 {
@@ -59,7 +60,7 @@ func (t *Tree) Delete(key []byte) error {
 			}
 			root = only
 		}
-		if root == t.root {
+		if root == oldRoot {
 			changed = append(changed, top)
 		}
 	}
@@ -73,8 +74,8 @@ func (t *Tree) Delete(key []byte) error {
 			return err
 		}
 	}
-	if root != t.root {
-		return t.setRoot(root)
+	if root != oldRoot {
+		return t.pg.SetRoot(root)
 	}
 	return nil
 }

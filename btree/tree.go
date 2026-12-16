@@ -40,16 +40,15 @@ type Pages interface {
 //
 // A Tree is not safe for use from several goroutines at once.
 type Tree struct {
-	pg   Pages
-	root pager.PageID
+	pg Pages
 }
 
 // Open returns the tree stored in pg. The root's page ID is in page 0. If
 // there is none yet, Open starts a new tree: one empty leaf.
 func Open(pg Pages) (*Tree, error) {
-	t := &Tree{pg: pg, root: pg.Root()}
-	if t.root != 0 {
-		if _, err := t.readNode(t.root); err != nil {
+	t := &Tree{pg: pg}
+	if root := pg.Root(); root != 0 {
+		if _, err := t.readNode(root); err != nil {
 			return nil, fmt.Errorf("root: %w", err)
 		}
 		return t, nil
@@ -62,20 +61,12 @@ func Open(pg Pages) (*Tree, error) {
 	if err := pg.WritePage(id, leaf.buf); err != nil {
 		return nil, err
 	}
-	return t, t.setRoot(id)
+	return t, pg.SetRoot(id)
 }
 
-// setRoot changes the root in the file and then in RAM.
-func (t *Tree) setRoot(id pager.PageID) error {
-	if err := t.pg.SetRoot(id); err != nil {
-		return err
-	}
-	t.root = id
-	return nil
-}
-
-// Root returns the page ID of the root.
-func (t *Tree) Root() pager.PageID { return t.root }
+// Root returns the page ID of the root. The tree keeps no copy of its own, so
+// it is always right, also after the pages below went back to an older state.
+func (t *Tree) Root() pager.PageID { return t.pg.Root() }
 
 // step is one node on the way from the root to a leaf.
 type step struct {
@@ -87,7 +78,7 @@ type step struct {
 // returns every node it passed: the root first, the leaf last.
 func (t *Tree) walk(key []byte) ([]step, error) {
 	var path []step
-	id := t.root
+	id := t.Root()
 	for len(path) < maxDepth {
 		n, err := t.readNode(id)
 		if err != nil {
@@ -229,7 +220,7 @@ func (t *Tree) write(added []step, root pager.PageID, changed []step) error {
 		}
 	}
 	if root != 0 {
-		if err := t.setRoot(root); err != nil {
+		if err := t.pg.SetRoot(root); err != nil {
 			return err
 		}
 	}

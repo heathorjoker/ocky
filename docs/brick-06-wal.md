@@ -1,6 +1,6 @@
 # Brick 6: Write-ahead log
 
-**Branch:** `Brick6` · **Code:** `wal/wal.go` · **Status:** in progress
+**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go` · **Status:** in progress
 
 ## The problem
 
@@ -60,7 +60,7 @@ The `ocky` program keeps working as it does now until the last step.
 2. The log file: writing entries with checksums, reading them back, and
    stopping at the first one that is damaged or unfinished ✅
 3. One change, all its pages: while a `Put` or `Delete` runs, its pages stay
-   in RAM instead of going to the file one by one
+   in RAM instead of going to the file one by one ✅
 4. Commit: the pages and a commit mark go to the log, then one fsync, then `OK`
 5. Reading: the newest copy of a page wins, from the log or else from the file
 6. Checkpoint: copy pages into the database file, then empty the log
@@ -192,6 +192,49 @@ database file itself still needs the same; that comes with step 9.
 | `TestDamageAnywhere` | every single byte damaged in turn |
 | `TestDiskSavedCommitFirst` | an intact ✓ after a missing page does not count |
 | `TestLeftoversOfOlderLog` | intact entries of an older log do not count |
+
+## Step 3: the basket
+
+The log wants a complete change: all its pages, then the ✓. But the tree hands
+over its pages one at a time. So something has to collect them first, like a
+basket in a shop. Nothing uses it in the `ocky` program yet.
+
+```
+                     ┌──────────── basket (RAM) ────────────┐
+tree  ── write 2 ──▶ │ page 2   page 3   page 1   root = 3  │ ─▶ step 4: the log
+      ── write 3 ──▶ └──────────────────────────────────────┘
+      ── read 1  ──▶ in the basket? take it from there
+      ── read 7  ──▶ not in it? read the database file
+```
+
+| The tree asks to | The basket |
+|---|---|
+| write a page | keeps a copy; a second write of the same page replaces the first |
+| read a page | gives its own copy if it has one, else the one from the file |
+| add a page | gives out the next free number; the file does not grow yet |
+| move the root | remembers the new root; page 0 does not change yet |
+
+Until the basket is handed over, **nothing on disk has changed**. If something
+goes wrong, `Discard` empties it and the change never happened.
+
+### Design questions
+
+- **Why must reads look in the basket first?** A change has to see its own
+  work. After a split, the new page exists nowhere else.
+- **Did the tree have to change?** Barely. It already talked to "anything that
+  can read, write and add pages", so a basket fits in between. Only one thing
+  was in the way: the tree kept its own note of which page is the root. After a
+  `Discard` that note would have been wrong. Now it always asks the pages
+  below.
+- **How big does a basket get?** Usually one page, and about three when a leaf
+  splits. Only a split all the way up to the root needs more.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestBasketHoldsWholeSplit` | a split's pages are all in the basket, and the file has not changed by a single byte |
+| `TestBasketDiscard` | 3,000 changes, every other one thrown away; the tree goes on as if those never happened |
 
 ## Questions to think about
 
