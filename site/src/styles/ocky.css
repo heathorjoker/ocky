@@ -1,0 +1,76 @@
+/* Warm brick accent, calm reading column. */
+:root {
+  --sl-content-width: 48rem;
+  --sl-text-body: 1.0625rem;
+  --sl-line-height: 1.75;
+  --sl-color-accent-low: #43190c;
+  --sl-color-accent: #c2410c;
+  --sl-color-accent-high: #fdba8c;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #ffeadd;
+  --sl-color-accent: #b93c0a;
+  --sl-color-accent-high: #7c2d12;
+}
+
+.sl-markdown-content h2 {
+  margin-top: 3.25rem;
+  font-size: 1.75rem;
+}
+.sl-markdown-content h3 {
+  font-size: 1.3rem;
+}
+
+/* Tables: full width, clear header, soft rows. */
+.sl-markdown-content table {
+  font-size: 0.95em;
+  border: 1px solid var(--sl-color-hairline);
+}
+.sl-markdown-content th {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-white);
+}
+.sl-markdown-content :is(th, td):is(:first-child, :last-child) {
+  padding-inline: 1rem;
+}
+.sl-markdown-content tbody tr:nth-child(even) {
+  background: var(--sl-color-gray-7, var(--sl-color-gray-6));
+}
+
+/* On a phone, wide tables keep their own sideways scroll. */
+@media (min-width: 50rem) {
+  .sl-markdown-content table {
+    display: table;
+    width: 100%;
+  }
+}
+
+/* Pictures and animations sit centred with a little air. */
+.sl-markdown-content img {
+  margin-inline: auto;
+  border-radius: 0.875rem;
+}
+
+/* Mermaid diagrams: same colours as the page, in light and dark.
+   Colours set inside a diagram (classDef) still win. */
+pre.mermaid svg .cluster rect {
+  fill: var(--sl-color-bg) !important;
+  stroke: var(--sl-color-gray-5) !important;
+  rx: 10px;
+}
+pre.mermaid svg .node rect,
+pre.mermaid svg rect.actor {
+  fill: var(--sl-color-accent-low) !important;
+  stroke: var(--sl-color-accent) !important;
+  rx: 6px;
+  filter: none !important;
+}
+pre.mermaid svg rect.note {
+  fill: var(--sl-color-gray-6) !important;
+  stroke: var(--sl-color-gray-5) !important;
+  filter: none !important;
+}
+pre.mermaid svg .noteText,
+pre.mermaid svg .noteText > tspan {
+  fill: var(--sl-color-white) !important;
+}

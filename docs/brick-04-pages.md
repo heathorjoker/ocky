@@ -566,6 +566,8 @@ index entry pointing to it, or an index could lead to the wrong row.
 | `TestPageFullCountsHoles` | with a 100-byte hole, 101 bytes → `ErrPageFull`, 100 bytes fit |
 | `TestWrapAcceptsEmptySlot` | a page with an empty slot reopens; slot `(0, 5)` → `ErrCorrupt` |
 
+<!-- playground: pages -->
+
 ## Looking inside: `ockypage`
 
 `cmd/ockypage` is a dump tool for page files, like `xxd` for the log in
