@@ -491,6 +491,11 @@ func TestStoppedHalfway(t *testing.T) {
 			for _, old := range keys {
 				wantGet(t, reopened, old, "v")
 			}
+			// A scan sees each of them once too, with or without the new key.
+			scanned := slices.DeleteFunc(scanKeys(t, reopened, "", ""), func(k string) bool { return k == string(key) })
+			if !slices.Equal(scanned, keys) {
+				t.Fatalf("put of %q stopped after %d writes: scan gave %v, want %v", key, writes, scanned, keys)
+			}
 			if putErr == nil {
 				most = max(most, writes)
 				break

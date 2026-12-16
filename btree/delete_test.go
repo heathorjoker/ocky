@@ -196,6 +196,11 @@ func TestDeleteStoppedHalfway(t *testing.T) {
 					wantGet(t, reopened, old, "v")
 				}
 			}
+			same := func(k string) bool { return k == key }
+			got := slices.DeleteFunc(scanKeys(t, reopened, "", ""), same)
+			if want := slices.DeleteFunc(slices.Clone(keys), same); !slices.Equal(got, want) {
+				t.Fatalf("delete of %q stopped after %d writes: scan gave %v, want %v", key, writes, got, want)
+			}
 			if delErr == nil {
 				most = max(most, writes)
 				break

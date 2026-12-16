@@ -1,6 +1,6 @@
 # Brick 5: B+ tree
 
-**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/split.go`, `btree/delete.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
+**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/split.go`, `btree/delete.go`, `btree/scan.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
 
 ## Plan
 
@@ -14,7 +14,7 @@ Small steps; each one is explained first, then built, tested and committed.
    the tree grows taller ✅
 6. The root page ID saved in the file, so the tree survives a restart ✅
 7. Delete: nearly empty pages merge and the tree can shrink again ✅
-8. Range scans: walking the linked leaves in key order
+8. Range scans: walking the linked leaves in key order ✅
 9. The shell switches from the log store to the B+ tree
 
 Not in this brick: making page writes crash-safe. Until the log returns as
@@ -779,3 +779,53 @@ shrink. That needs a list of free pages, see [later ideas](later.md).
 | `TestDeleteAll` | a tree of four or more levels shrinks back to one empty leaf |
 | `TestRandomMix` | inserts, updates and deletes compared with a map |
 | `TestDeleteStoppedHalfway` | a `Delete` killed after any write loses no other record |
+
+## Step 8: range scans
+
+"Give me every key from `bob` up to `kate`." The log and map cannot answer
+that without looking at every key, because a map has no order. The tree can:
+its leaves are sorted, and each one links to the next.
+
+```mermaid
+flowchart LR
+  R["root<br/>dave · kate"] -->|"1. walk down<br/>to bob"| A
+  A["leaf 2<br/>alice <b>bob</b>"] -->|"2. next leaf"| B["leaf 5<br/><b>dave erin gus</b>"]
+  B -->|"3. next leaf"| C["leaf 7<br/>kate mia"]
+  C -.->|"4. kate: stop"| D(["done"])
+```
+
+1. Walk down to the leaf where `bob` belongs, as in a lookup.
+2. Binary search for the first key that is not smaller than `bob`.
+3. Hand out records one by one; at the end of the leaf, follow its link.
+4. Stop at the first key that is `kate` or bigger.
+
+The inner nodes are needed only once, for the walk down. A hundred lookups in
+a tree of four levels read 400 pages; a scan over the same hundred keys reads
+four pages plus the other leaves that hold them.
+
+### Design questions
+
+- **Why is `kate` itself left out?** The range includes its start but not its
+  end. Then ranges fit together without gaps or doubles: `a` to `h`, then `h`
+  to `p`. Go's slices work the same way. (SQL's `BETWEEN` does include the end.)
+- **What if `bob` does not exist?** Nothing special: the scan starts at the
+  next bigger key.
+- **How much memory does it take?** One page, however long the range is.
+  Records go to the caller one at a time instead of in one big list.
+- **What if the tree changes during a scan?** Not allowed for now: a split or
+  merge could move records the scan has not reached yet. Real databases solve
+  this with locks on pages or with snapshots.
+- **What if a link is damaged?** Keys must keep going up. If they do not, the
+  scan stops with `ErrCorruptNode` instead of walking in a circle forever.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestScan` | start and end that exist, that do not exist, or are left open |
+| `TestScanRandomRanges` | 3,000 random ranges compared with a sorted list while the tree shrinks |
+| `TestScanReadsFewPages` | one walk down, then one read per leaf |
+| `TestScanDamagedLinks` | links in a circle are reported |
+
+The two "stopped halfway" tests now scan as well: after an interrupted split
+or merge, every older record still shows up exactly once.
