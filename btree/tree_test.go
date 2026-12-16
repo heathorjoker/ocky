@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/heathorjoker/ocky/page"
 	"github.com/heathorjoker/ocky/pager"
 )
 
@@ -250,52 +249,206 @@ func TestUpdateSplits(t *testing.T) {
 	wantGet(t, tree, "key007", long)
 }
 
-// TestFullRoot fills the root with long separators. Until inner nodes can
-// split, the Put that needs one more must fail and change nothing.
-func TestFullRoot(t *testing.T) {
-	tree := newTree(t)
-	key := func(n int) string { return fmt.Sprintf("%0500d", n) }
-	n := 0
-	for ; ; n++ {
-		pages := tree.pg.NumPages()
-		err := tree.Put([]byte(key(n)), []byte("value"))
-		if errors.Is(err, page.ErrPageFull) {
-			if tree.pg.NumPages() != pages {
-				t.Fatal("the failed Put added a page")
-			}
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+// tinyPages keeps pages in RAM and makes them as small as a test wants, so
+// that a few records are enough for a tall tree.
+type tinyPages struct {
+	size  int
+	pages [][]byte // pages[0] is unused, like the pager's header page
+}
+
+func (p *tinyPages) UsableSize() int { return p.size }
+
+func (p *tinyPages) Allocate() (pager.PageID, error) {
+	p.pages = append(p.pages, make([]byte, p.size))
+	return pager.PageID(len(p.pages) - 1), nil
+}
+
+func (p *tinyPages) ReadPage(id pager.PageID) ([]byte, error) {
+	if int(id) >= len(p.pages) || id == 0 {
+		return nil, pager.ErrPageOutOfRange
 	}
-	levels, keys := checkTree(t, tree)
-	if levels != 2 || len(keys) != n {
-		t.Fatalf("%d levels, %d keys; want 2, %d", levels, len(keys), n)
+	return bytes.Clone(p.pages[id]), nil
+}
+
+func (p *tinyPages) WritePage(id pager.PageID, data []byte) error {
+	if int(id) >= len(p.pages) || id == 0 {
+		return pager.ErrPageOutOfRange
 	}
+	if len(data) != p.size {
+		return pager.ErrBadPageSize
+	}
+	p.pages[id] = bytes.Clone(data)
+	return nil
+}
+
+func tinyTree(t *testing.T, size int) *Tree {
+	t.Helper()
+	tree, err := Create(&tinyPages{size: size, pages: make([][]byte, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// TestTallTree builds trees of many levels from tiny pages and checks every
+// rule after every single Put.
+func TestTallTree(t *testing.T) {
+	const n = 600
+	up := make([]int, n)
+	down := make([]int, n)
 	for i := range n {
-		wantGet(t, tree, key(i), "value")
+		up[i], down[i] = i, n-1-i
+	}
+	orders := map[string][]int{
+		"ascending":  up,
+		"descending": down,
+		"random":     rand.New(rand.NewSource(2)).Perm(n),
+	}
+	for name, order := range orders {
+		t.Run(name, func(t *testing.T) {
+			tree := tinyTree(t, 128)
+			top := 1
+			for count, k := range order {
+				mustPut(t, tree, fmt.Sprintf("key%03d", k), fmt.Sprintf("v%d", k))
+				levels, keys := checkTree(t, tree)
+				if len(keys) != count+1 {
+					t.Fatalf("%d keys after %d puts", len(keys), count+1)
+				}
+				if levels != top && levels != top+1 {
+					t.Fatalf("went from %d to %d levels in one Put", top, levels)
+				}
+				top = levels
+			}
+			if top < 4 {
+				t.Fatalf("only %d levels, want at least 4", top)
+			}
+			for k := range n {
+				wantGet(t, tree, fmt.Sprintf("key%03d", k), fmt.Sprintf("v%d", k))
+			}
+			if _, err := tree.Get([]byte("key")); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("missing key error = %v, want ErrNotFound", err)
+			}
+		})
 	}
 }
 
-func TestCutEvenly(t *testing.T) {
-	rec := func(sizes ...int) (recs [][]byte) {
-		for _, s := range sizes {
+// TestTallTreeRandomSizes mixes inserts and updates with keys and values of
+// every allowed size, for several page sizes.
+func TestTallTreeRandomSizes(t *testing.T) {
+	for _, size := range []int{64, 100, 128, 256, 1000} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			tree := tinyTree(t, size)
+			limit := maxRecordSize(size)
+			rng := rand.New(rand.NewSource(int64(size)))
+			want := map[string]string{}
+			for n := range 3000 {
+				key := make([]byte, 1+rng.Intn(limit-keyLenSize-childSize))
+				for i := range key {
+					key[i] = byte('a' + rng.Intn(4))
+				}
+				value := strings.Repeat("v", rng.Intn(limit-keyLenSize-len(key)+1))
+				mustPut(t, tree, string(key), value)
+				want[string(key)] = value
+				if n%100 == 0 {
+					checkTree(t, tree)
+				}
+			}
+			if _, keys := checkTree(t, tree); len(keys) != len(want) {
+				t.Fatalf("%d keys, want %d", len(keys), len(want))
+			}
+			for k, v := range want {
+				wantGet(t, tree, k, v)
+			}
+		})
+	}
+}
+
+// TestRootSplitMovesKeyUp stops at the first split of an inner root and
+// checks that the new root's separator is in neither half.
+func TestRootSplitMovesKeyUp(t *testing.T) {
+	tree := tinyTree(t, 128)
+	levels := 1
+	for n := 0; levels < 3; n++ {
+		mustPut(t, tree, fmt.Sprintf("key%03d", n), "v")
+		levels, _ = checkTree(t, tree)
+	}
+	root, err := tree.readNode(tree.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sep, right, err := root.innerAt(0)
+	if err != nil || root.numKeys() != 1 {
+		t.Fatalf("new root has %d keys, %v; want 1", root.numKeys(), err)
+	}
+	for _, id := range []pager.PageID{root.link(), right} {
+		half, err := tree.readNode(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if half.typ() != Inner {
+			t.Fatalf("page %d is a %v node, want inner", id, half.typ())
+		}
+		if _, found, err := half.search(sep); err != nil || found {
+			t.Fatalf("separator %q is still in page %d (%v)", sep, id, err)
+		}
+	}
+	wantGet(t, tree, string(sep), "v") // the record itself is in a leaf
+}
+
+// TestTallTreeInFile grows a tree past two levels in a real page file, using
+// long keys so that the 4 KB root fills up soon, and reopens it.
+func TestTallTreeInFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tall.db")
+	pg, err := pager.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := Create(pg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func(n int) string { return fmt.Sprintf("%0500d", n) }
+	for n := range 300 {
+		mustPut(t, tree, key(n), "value")
+	}
+	root := tree.Root()
+	if err := pg.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if pg, err = pager.Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	if tree, err = Open(pg, root); err != nil {
+		t.Fatal(err)
+	}
+	levels, keys := checkTree(t, tree)
+	if levels < 3 || len(keys) != 300 {
+		t.Fatalf("%d levels, %d keys; want at least 3, 300", levels, len(keys))
+	}
+	wantGet(t, tree, key(123), "value")
+}
+
+func TestCuts(t *testing.T) {
+	for _, c := range []struct {
+		sizes       []int
+		leaf, inner int
+	}{
+		{[]int{100, 100, 100, 100}, 2, 1},
+		{[]int{100, 100, 100, 100, 100}, 2, 2},
+		{[]int{1000, 100, 100, 100}, 1, 1}, // one big record balances three small
+		{[]int{100, 100, 100, 1000}, 3, 2},
+	} {
+		var recs [][]byte
+		for _, s := range c.sizes {
 			recs = append(recs, make([]byte, s))
 		}
-		return recs
-	}
-	for _, c := range []struct {
-		recs [][]byte
-		want int
-	}{
-		{rec(100, 100, 100, 100), 2},
-		{rec(1000, 100, 100, 100), 1}, // one big record balances three small
-		{rec(100, 100, 100, 1000), 3},
-		{rec(5, 5), 1},
-	} {
-		if got := cutEvenly(c.recs); got != c.want {
-			t.Errorf("cutEvenly = %d, want %d", got, c.want)
+		if got := cutLeaf(recs); got != c.leaf {
+			t.Errorf("cutLeaf(%v) = %d, want %d", c.sizes, got, c.leaf)
+		}
+		if got := cutInner(recs); got != c.inner {
+			t.Errorf("cutInner(%v) = %d, want %d", c.sizes, got, c.inner)
 		}
 	}
 }
@@ -315,7 +468,7 @@ func TestWalkStopsOnLoop(t *testing.T) {
 
 func TestPutTooLarge(t *testing.T) {
 	tree := newTree(t)
-	if err := tree.Put([]byte("k"), make([]byte, 2000)); !errors.Is(err, ErrRecordTooLarge) {
+	if err := tree.Put([]byte("k"), make([]byte, maxRecordSize(pager.UsableSize))); !errors.Is(err, ErrRecordTooLarge) {
 		t.Fatalf("Put error = %v, want ErrRecordTooLarge", err)
 	}
 }

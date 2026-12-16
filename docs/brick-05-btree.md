@@ -1,6 +1,6 @@
 # Brick 5: B+ tree
 
-**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
+**Branch:** `Brick5` · **Code:** `btree/tree.go`, `btree/split.go`, `btree/node.go`, `page/page.go` · **Status:** in progress
 
 ## Plan
 
@@ -11,7 +11,7 @@ Small steps; each one is explained first, then built, tested and committed.
 3. A tree of one leaf: `Get` and `Put` with binary search inside the page ✅
 4. Leaf split: a full leaf splits in two and a root node appears above them ✅
 5. Inner nodes: lookups walk down several levels; inner nodes split too, and
-   the tree grows taller
+   the tree grows taller ✅
 6. The root page ID saved in the file, so the tree survives a restart
 7. Delete
 8. Range scans: walking the linked leaves in key order
@@ -373,10 +373,25 @@ text until it gets a query language.
 
 ### How big can a record be?
 
-A record plus its slot may use at most a quarter of the node: 1,016 bytes
-for the record. Then a full node can always be split into two halves that
-both have room. Bigger ones get `ErrRecordTooLarge`. (Storing them anyway
-needs overflow pages, see [later ideas](later.md).)
+A node must always have room for at least 4 records, so one record plus its
+slot may use a quarter of it: 1,016 bytes for the record. Bigger ones get
+`ErrRecordTooLarge`. (Storing them anyway needs overflow pages, see
+[later ideas](later.md).)
+
+**Why 4?** Splitting alone only needs 2. A higher number keeps the tree wide,
+because keys are copied into inner nodes and huge keys would leave room for
+only one or two per node. The number is one setting, `minRecordsPerNode`, and
+the limit follows from it:
+
+| `minRecordsPerNode` | Biggest record |
+|---|---|
+| 1 | not allowed: a split could fail (the code does not compile) |
+| 2 | 2,036 bytes |
+| **4** | **1,016 bytes** |
+| 8 | 506 bytes |
+
+It is fixed in the code on purpose. If it could change between runs, a file
+could hold records that the next run thinks are too big.
 
 ### Design questions
 
@@ -475,7 +490,7 @@ after:              page 3: [ key020 ]           (new root)
 By bytes, not by number of records. One record of 1,000 bytes weighs as much
 as ten of 100, so `cutEvenly` picks the place where the two halves are
 closest in size. No record takes more than a quarter of a page, so both
-halves always fit.
+halves always fit. (Since step 5 this is `cutLeaf` in `btree/split.go`.)
 
 ### In which order are the pages written?
 
@@ -493,16 +508,82 @@ can still lose records. Only a WAL can fix that, in a later brick.
 | `TestFirstSplit` | the 41st record: page 1, page 2 and the new root, page 3 |
 | `TestRandomPuts` | 5,000 inserts and updates in random order match a map |
 | `TestUpdateSplits` | a value that grows can split the page too |
-| `TestFullRoot` | a full root refuses the record and changes nothing |
 
 `checkTree` is used by most of them. It walks the whole tree and checks the
 rules: keys sorted, every key in its parent's range, all leaves equally
 deep, links in order.
 
+### What it could not do yet
+
+The root did not split, so the tree stopped at two levels. With keys of 6
+bytes that is 255 separators, or 256 leaves. Step 5 removes the limit.
+
+## Step 5: the tree grows taller
+
+When a leaf splits, its parent gets one more separator. If the parent is full,
+it splits as well, and so on, all the way up if needed:
+
+```mermaid
+flowchart TD
+  A["put the record<br/>in the leaf"] --> B{"does it fit?"}
+  B -->|yes| C["done: write all<br/>changed pages"]
+  B -->|no| D["split this node,<br/>get a separator"]
+  D --> E{"was it<br/>the root?"}
+  E -->|no| F["go one level up, with<br/>the separator as the record"]
+  F --> B
+  E -->|yes| G["make a new root<br/>above it"]
+  G --> C
+```
+
+Most `Put`s stop at the first question. A split reaches the level above only
+once in many inserts, and the root only very rarely.
+
+### Splitting an inner node
+
+The middle separator **moves** up. Neither half keeps it:
+
+```
+before:            [ bob | dave | gus | kate | pam ]      (too full)
+children:          A     B      C     D      E     F
+
+after:                         [ gus ]
+                              /       \
+              [ bob | dave ]             [ kate | pam ]
+children:     A     B      C             D      E     F
+```
+
+Child D used to belong to `gus` (keys from `gus` up to `kate`). It becomes the
+leftmost child of the right half, which needs no separator of its own.
+
+| | Leaf split | Inner split |
+|---|---|---|
+| What goes up | a **copy** of the right half's first key | the middle separator itself |
+| Why | the leaf must keep the real record | a signpost is needed only once |
+
+### Testing with tiny pages
+
+A 4 KB page needs thousands of records before the tree gets tall. So the tree
+does not use the pager directly; it asks for anything that can read, write
+and add pages (the `Pages` interface). The real one is the pager. Tests use
+pages of 64 to 1,000 bytes kept in RAM, where a few hundred records make a
+tree of four or more levels.
+
+The same opening will be useful in brick 6: a page cache can sit between the
+tree and the pager without the tree noticing.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestTallTree` | 600 keys in ascending, descending and random order; every rule checked after every single `Put` |
+| `TestTallTreeRandomSizes` | keys and values of every allowed size, in five page sizes |
+| `TestRootSplitMovesKeyUp` | the separator in the new root is in neither half |
+| `TestTallTreeInFile` | three levels in a real file, closed and reopened |
+
 ### What it cannot do yet
 
-The root does not split, so the tree stops at two levels. With keys of 6
-bytes that is 255 separators, or 256 leaves. Step 5 removes the limit.
+Forget the tree object and the root is lost: its page ID is only in RAM.
+Step 6 stores it in page 0.
 
 ## More questions and answers
 

@@ -266,6 +266,9 @@ func (p *Pager) NumPages() uint32 {
 	return p.numPages
 }
 
+// UsableSize returns how many bytes of each page callers can use.
+func (p *Pager) UsableSize() int { return UsableSize }
+
 // offset returns where page id starts in the file.
 func offset(id PageID) int64 {
 	return int64(id) * PageSize

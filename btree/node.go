@@ -58,20 +58,33 @@ const (
 	childSize      = 4
 	slotSize       = 4 // what the slotted page adds per record
 
-	// maxRecord is the biggest record a node accepts. A record and its
-	// 4-byte slot may take at most a quarter of the node's 4080 bytes (what
-	// is left after the node header and the 4-byte slotted page header), so
-	// a full node can always be split into two halves with room to spare.
-	maxRecord = (pager.UsableSize-nodeHeaderSize-4)/4 - slotSize
+	pageHeaderSize = 4 // the slotted page's own header
 )
+
+// minRecordsPerNode is how many records of the biggest allowed size fit in a
+// node. The size limit follows from it: 4 allows 1016-byte records in a 4 KB
+// page, 2 would allow 2036.
+//
+// Splitting needs at least 2. A higher number allows smaller records only,
+// and so keeps the tree wide: a key copied into an inner node can never take
+// more than that share of it.
+const minRecordsPerNode = 4
+
+// This line does not compile if minRecordsPerNode is below 2.
+const _ = uint(minRecordsPerNode - 2)
+
+// maxRecordSize returns the biggest record allowed in a node of usable bytes.
+func maxRecordSize(usable int) int {
+	return (usable-nodeHeaderSize-pageHeaderSize)/minRecordsPerNode - slotSize
+}
 
 var (
 	// ErrCorruptNode means a page does not hold a valid node: an unknown
 	// type, or a record too short for its own key length.
 	ErrCorruptNode = errors.New("corrupt b+ tree node")
 
-	// ErrRecordTooLarge means a key and value that together take more than
-	// a quarter of a page.
+	// ErrRecordTooLarge means a key and value that together are over the
+	// size limit, see minRecordsPerNode.
 	ErrRecordTooLarge = errors.New("record too large")
 )
 
@@ -215,9 +228,10 @@ func (n node) records() ([][]byte, error) {
 	return recs, nil
 }
 
-// nodeWith builds a new node in RAM holding recs, which must be sorted.
-func nodeWith(t NodeType, recs [][]byte) (node, error) {
-	n := initNode(make([]byte, pager.UsableSize), t)
+// nodeWith builds a new node in RAM, usable bytes big, holding recs, which
+// must be sorted.
+func nodeWith(usable int, t NodeType, recs [][]byte) (node, error) {
+	n := initNode(make([]byte, usable), t)
 	for i, rec := range recs {
 		if err := n.page.InsertAt(i, rec); err != nil {
 			return node{}, err
@@ -229,57 +243,24 @@ func nodeWith(t NodeType, recs [][]byte) (node, error) {
 // entrySize is what a record takes up in a page, its slot included.
 func entrySize(rec []byte) int { return len(rec) + slotSize }
 
-// roomFor returns page.ErrPageFull unless an inner node has room for one
-// more separator key and its child.
-func (n node) roomFor(sep []byte) error {
-	need := keyLenSize + len(sep) + childSize + slotSize
-	if free := n.page.FreeSpace(); need > free {
-		return fmt.Errorf("inner node: %w: need %d bytes, %d free", page.ErrPageFull, need, free)
-	}
-	return nil
-}
-
-// addChild adds a separator to an inner node: child holds the keys from sep
-// up to the next separator.
-func (n node) addChild(sep []byte, child pager.PageID) error {
-	i, found, err := n.search(sep)
-	if err != nil {
-		return err
-	}
-	if found {
-		return fmt.Errorf("%w: separator %q already there", ErrCorruptNode, sep)
-	}
-	rec, err := innerRecord(sep, child)
-	if err != nil {
-		return err
-	}
-	return n.page.InsertAt(i, rec)
-}
-
 // checkSize returns an error unless key and value make a record of at most
-// maxRecord bytes. The key alone must also fit in an inner record, because a
+// limit bytes. The key alone must also fit in an inner record, because a
 // leaf split copies a key up into the parent.
-func checkSize(key, value []byte) error {
-	if size := keyLenSize + len(key) + max(len(value), childSize); size > maxRecord {
-		return fmt.Errorf("%w: key %d bytes, value %d bytes", ErrRecordTooLarge, len(key), len(value))
+func checkSize(limit int, key, value []byte) error {
+	if size := keyLenSize + len(key) + max(len(value), childSize); size > limit {
+		return fmt.Errorf("%w: key %d bytes, value %d bytes, limit %d", ErrRecordTooLarge, len(key), len(value), limit)
 	}
 	return nil
 }
 
 // leafRecord encodes a leaf record: key len | key | value.
-func leafRecord(key, value []byte) ([]byte, error) {
-	if err := checkSize(key, value); err != nil {
-		return nil, err
-	}
-	return encodeRecord(key, value), nil
+func leafRecord(key, value []byte) []byte {
+	return encodeRecord(key, value)
 }
 
 // innerRecord encodes an inner record: key len | key | child page ID.
-func innerRecord(key []byte, child pager.PageID) ([]byte, error) {
-	if err := checkSize(key, nil); err != nil {
-		return nil, err
-	}
-	return encodeRecord(key, binary.BigEndian.AppendUint32(nil, uint32(child))), nil
+func innerRecord(key []byte, child pager.PageID) []byte {
+	return encodeRecord(key, binary.BigEndian.AppendUint32(nil, uint32(child)))
 }
 
 func encodeRecord(key, rest []byte) []byte {

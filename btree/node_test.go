@@ -25,10 +25,7 @@ func putLeaf(t *testing.T, n node, key, value string) {
 	if found {
 		t.Fatalf("key %q already in the node", key)
 	}
-	rec, err := leafRecord([]byte(key), []byte(value))
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := leafRecord([]byte(key), []byte(value))
 	if err := n.page.InsertAt(i, rec); err != nil {
 		t.Fatal(err)
 	}
@@ -100,10 +97,7 @@ func TestInnerExactBytes(t *testing.T) {
 		key   string
 		child pager.PageID
 	}{{"dave", 5}, {"kate", 7}} {
-		rec, err := innerRecord([]byte(e.key), e.child)
-		if err != nil {
-			t.Fatal(err)
-		}
+		rec := innerRecord([]byte(e.key), e.child)
 		if err := n.page.InsertAt(i, rec); err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +176,7 @@ func TestNodeFillsUp(t *testing.T) {
 	count := 0
 	for {
 		key := []byte{byte('a' + count/26/26%26), byte('a' + count/26%26), byte('a' + count%26)}
-		rec, _ := leafRecord(key, []byte("value"))
+		rec := leafRecord(key, []byte("value"))
 		i, _, _ := n.search(key)
 		if err := n.page.InsertAt(i, rec); err != nil {
 			if !errors.Is(err, page.ErrPageFull) {
@@ -206,10 +200,7 @@ func TestChildFor(t *testing.T) {
 		key   string
 		child pager.PageID
 	}{{"dave", 5}, {"kate", 7}} {
-		rec, err := innerRecord([]byte(e.key), e.child)
-		if err != nil {
-			t.Fatal(err)
-		}
+		rec := innerRecord([]byte(e.key), e.child)
 		if err := n.page.InsertAt(i, rec); err != nil {
 			t.Fatal(err)
 		}
@@ -243,30 +234,29 @@ func TestByteOrder(t *testing.T) {
 }
 
 func TestRecordSizeLimit(t *testing.T) {
-	if maxRecord != 1016 {
-		t.Fatalf("maxRecord = %d, want 1016", maxRecord)
-	}
+	limit := maxRecordSize(pager.UsableSize)
 	b := func(n int) []byte { return make([]byte, n) }
-	cases := []struct {
+	for _, c := range []struct {
 		key, value int
 		ok         bool
 	}{
-		{5, 1009, true}, // 2 + 5 + 1009 = 1016
-		{5, 1010, false},
-		{1010, 0, true}, // as an inner record: 2 + 1010 + 4 = 1016
-		{1011, 0, false},
-	}
-	for _, c := range cases {
-		rec, err := leafRecord(b(c.key), b(c.value))
-		if c.ok && (err != nil || len(rec) != keyLenSize+c.key+c.value) {
-			t.Errorf("key %d, value %d: %d bytes, %v", c.key, c.value, len(rec), err)
-		}
-		if !c.ok && !errors.Is(err, ErrRecordTooLarge) {
-			t.Errorf("key %d, value %d: error = %v, want ErrRecordTooLarge", c.key, c.value, err)
+		{5, limit - 7, true}, // 2 bytes key length + 5 + value = limit
+		{5, limit - 6, false},
+		{limit - 6, 0, true}, // as an inner record: 2 + key + 4 = limit
+		{limit - 5, 0, false},
+	} {
+		err := checkSize(limit, b(c.key), b(c.value))
+		if c.ok != (err == nil) || (!c.ok && !errors.Is(err, ErrRecordTooLarge)) {
+			t.Errorf("key %d, value %d: error = %v, want ok = %v", c.key, c.value, err, c.ok)
 		}
 	}
-	if _, err := innerRecord(b(1011), 1); !errors.Is(err, ErrRecordTooLarge) {
-		t.Errorf("innerRecord error = %v, want ErrRecordTooLarge", err)
+
+	// The name is a promise: that many of the biggest records always fit.
+	n := newNode(Leaf)
+	for i := range minRecordsPerNode {
+		if err := n.page.InsertAt(i, b(limit)); err != nil {
+			t.Fatalf("record %d of %d: %v", i+1, minRecordsPerNode, err)
+		}
 	}
 }
 

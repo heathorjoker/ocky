@@ -3,7 +3,6 @@ package btree
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/heathorjoker/ocky/page"
 	"github.com/heathorjoker/ocky/pager"
@@ -16,26 +15,38 @@ const maxDepth = 32
 // ErrNotFound is returned by Get when the key is not in the tree.
 var ErrNotFound = errors.New("key not found")
 
-// Tree is a B+ tree stored in a page file.
+// Pages is where a tree keeps its nodes. *pager.Pager is the real one; tests
+// use tiny pages in RAM, so that a few records make a tall tree.
+type Pages interface {
+	// UsableSize returns the size of every page's usable bytes.
+	UsableSize() int
+	// ReadPage returns a copy of page id that the caller may change.
+	ReadPage(id pager.PageID) ([]byte, error)
+	WritePage(id pager.PageID, data []byte) error
+	// Allocate adds a page and returns its ID, which is never 0.
+	Allocate() (pager.PageID, error)
+}
+
+// Tree is a B+ tree stored in pages.
 //
-// It starts as a single leaf, which is also the root. A full leaf splits in
-// two, and the first split puts a new root above them. Inner nodes do not
-// split yet: when the root has no room for another separator, Put returns
-// page.ErrPageFull.
+// It starts as a single leaf, which is also the root. A full node splits in
+// two and hands a separator key to its parent, which may have to split too.
+// When the root splits, a new root is put above it: the tree only ever grows
+// at the top, so every leaf is always at the same depth.
 //
 // A Tree is not safe for use from several goroutines at once.
 type Tree struct {
-	pg   *pager.Pager
+	pg   Pages
 	root pager.PageID
 }
 
 // Create adds a new, empty tree to the page file: one empty leaf.
-func Create(pg *pager.Pager) (*Tree, error) {
+func Create(pg Pages) (*Tree, error) {
 	id, err := pg.Allocate()
 	if err != nil {
 		return nil, err
 	}
-	leaf := initNode(make([]byte, pager.UsableSize), Leaf)
+	leaf := initNode(make([]byte, pg.UsableSize()), Leaf)
 	if err := pg.WritePage(id, leaf.buf); err != nil {
 		return nil, err
 	}
@@ -44,7 +55,7 @@ func Create(pg *pager.Pager) (*Tree, error) {
 
 // Open returns the tree whose root is page root. The caller has to remember
 // the root's page ID until it is stored in the file itself.
-func Open(pg *pager.Pager, root pager.PageID) (*Tree, error) {
+func Open(pg Pages, root pager.PageID) (*Tree, error) {
 	t := &Tree{pg: pg, root: root}
 	if _, err := t.readNode(root); err != nil {
 		return nil, err
@@ -100,143 +111,96 @@ func (t *Tree) Get(key []byte) ([]byte, error) {
 	return value, err
 }
 
-// Put stores value under key, replacing any previous value. If the leaf is
-// full, it splits.
+// Put stores value under key, replacing any previous value. Full nodes on
+// the way back up to the root split.
 //
-// Changes are made to copies of the pages in RAM and written at the end, so
-// a Put that returns page.ErrPageFull leaves the file as it was. A crash
-// between the writes of a split can still lose data until there is a WAL.
+// Every changed node is prepared in RAM first and written at the end. A
+// crash between the writes of a split can still lose data until there is a
+// WAL.
 //
 // Put does not fsync: call the pager's Sync to make it survive a power cut.
 func (t *Tree) Put(key, value []byte) error {
-	rec, err := leafRecord(key, value)
-	if err != nil {
+	if err := checkSize(maxRecordSize(t.pg.UsableSize()), key, value); err != nil {
 		return err
 	}
 	path, err := t.walk(key)
 	if err != nil {
 		return err
 	}
-	leaf := path[len(path)-1]
-	i, found, err := leaf.node.search(key)
+	leaf := path[len(path)-1].node
+	i, found, err := leaf.search(key)
 	if err != nil {
 		return err
 	}
 	if found { // an update: take the old record out first
-		if err := leaf.node.page.RemoveAt(i); err != nil {
+		if err := leaf.page.RemoveAt(i); err != nil {
 			return err
 		}
 	}
-	err = leaf.node.page.InsertAt(i, rec)
-	if errors.Is(err, page.ErrPageFull) {
-		return t.splitLeaf(path, i, rec)
-	}
-	if err != nil {
-		return err
-	}
-	return t.pg.WritePage(leaf.id, leaf.node.buf)
+	return t.insert(path, i, leafRecord(key, value))
 }
 
-// splitLeaf handles a record that does not fit in the last node of path.
-// The leaf's records plus rec, which belongs in slot i, are shared between
-// the leaf and a new page to its right. The new page's first key is copied
-// up into the parent, or into a new root if the leaf was the root.
-func (t *Tree) splitLeaf(path []step, i int, rec []byte) error {
-	old := path[len(path)-1]
+// insert puts rec in slot i of the last node in path. While the node is
+// full, it splits, and the loop goes on one level up with the new separator.
+func (t *Tree) insert(path []step, i int, rec []byte) error {
+	root := t.root
+	var changed []step // new pages come before the pages that point to them
 
-	// 1. All records in key order, the new one included.
-	recs, err := old.node.records()
-	if err != nil {
-		return err
-	}
-	recs = slices.Insert(recs, i, rec)
-	cut := cutEvenly(recs)
+	for level := len(path) - 1; ; level-- {
+		at := path[level]
+		err := at.node.page.InsertAt(i, rec)
+		if err == nil {
+			changed = append(changed, at)
+			break // it fit: nothing above has to change
+		}
+		if !errors.Is(err, page.ErrPageFull) {
+			return err
+		}
 
-	// 2. Two fresh leaves in RAM, each with its share.
-	left, err := nodeWith(Leaf, recs[:cut])
-	if err != nil {
-		return err
-	}
-	right, err := nodeWith(Leaf, recs[cut:])
-	if err != nil {
-		return err
-	}
-	sep, err := right.keyAt(0)
-	if err != nil {
-		return err
-	}
+		// Full: the left half stays in this page, the right half gets a new one.
+		split := splitInner
+		if at.node.typ() == Leaf {
+			split = splitLeaf
+		}
+		left, right, sep, err := split(at.node, i, rec)
+		if err != nil {
+			return err
+		}
+		rightID, err := t.pg.Allocate()
+		if err != nil {
+			return err
+		}
+		if left.typ() == Leaf {
+			left.setLink(rightID) // old leaf → new leaf → what came after
+		}
+		changed = append(changed, step{rightID, right}, step{at.id, left})
 
-	// 3. If there is a parent, check it has room before touching the file.
-	if len(path) > 1 {
-		if err := path[len(path)-2].node.roomFor(sep); err != nil {
+		// The level above gets the separator: keys from sep on go right.
+		rec = innerRecord(sep, rightID)
+		if level == 0 {
+			top, err := nodeWith(t.pg.UsableSize(), Inner, [][]byte{rec})
+			if err != nil {
+				return err
+			}
+			top.setLink(at.id)
+			if root, err = t.pg.Allocate(); err != nil {
+				return err
+			}
+			changed = append(changed, step{root, top})
+			break
+		}
+		if i, _, err = path[level-1].node.search(sep); err != nil {
 			return err
 		}
 	}
 
-	// 4. The left half stays in the old page; the right half gets a new one.
-	rightID, err := t.pg.Allocate()
-	if err != nil {
-		return err
+	for _, c := range changed {
+		if err := t.pg.WritePage(c.id, c.node.buf); err != nil {
+			return err
+		}
 	}
-	right.setLink(old.node.link()) // old leaf → right → what came after
-	left.setLink(rightID)
-
-	// 5. Write the new page first, then the pages that point to it.
-	if err := t.pg.WritePage(rightID, right.buf); err != nil {
-		return err
-	}
-	if len(path) == 1 {
-		return t.newRoot(old.id, left, sep, rightID)
-	}
-	if err := t.pg.WritePage(old.id, left.buf); err != nil {
-		return err
-	}
-	parent := path[len(path)-2]
-	if err := parent.node.addChild(sep, rightID); err != nil {
-		return err
-	}
-	return t.pg.WritePage(parent.id, parent.node.buf)
-}
-
-// newRoot puts a root above the two halves of the old root: keys below sep
-// go left, the rest go right. This is the only way the tree gets taller.
-func (t *Tree) newRoot(leftID pager.PageID, left node, sep []byte, rightID pager.PageID) error {
-	rootID, err := t.pg.Allocate()
-	if err != nil {
-		return err
-	}
-	root := initNode(make([]byte, pager.UsableSize), Inner)
-	root.setLink(leftID)
-	if err := root.addChild(sep, rightID); err != nil {
-		return err
-	}
-	if err := t.pg.WritePage(rootID, root.buf); err != nil {
-		return err
-	}
-	if err := t.pg.WritePage(leftID, left.buf); err != nil {
-		return err
-	}
-	t.root = rootID
+	t.root = root
 	return nil
-}
-
-// cutEvenly returns where to cut recs so that the two halves are as even in
-// bytes as possible. Records differ in size, so half the bytes is not always
-// half the records.
-func cutEvenly(recs [][]byte) int {
-	total := 0
-	for _, r := range recs {
-		total += entrySize(r)
-	}
-	best, bestMax := 1, total
-	left := 0
-	for i := 1; i < len(recs); i++ {
-		left += entrySize(recs[i-1])
-		if bigger := max(left, total-left); bigger < bestMax {
-			best, bestMax = i, bigger
-		}
-	}
-	return best
 }
 
 // readNode reads page id from the file and checks that it holds a node.
