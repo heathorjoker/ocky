@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -82,18 +83,52 @@ func TestTreeStoreTooLarge(t *testing.T) {
 	wantValue(t, s, "k", "small")
 }
 
-// TestTreeStoreStopsAfterFailedWrite makes one write fail by closing the
-// file underneath. After that, no change may be tried again.
-func TestTreeStoreStopsAfterFailedWrite(t *testing.T) {
+// TestTreeStoreFailedWrite makes writing the log fail. The change must not
+// count, and what was there before stays readable.
+func TestTreeStoreFailedWrite(t *testing.T) {
 	s := openTree(t, filepath.Join(t.TempDir(), "tree.db"))
-	s.pg.Close()
-	first := s.Set("k", "v")
-	if first == nil {
-		t.Fatal("Set on a closed file worked")
+	if err := s.Set("k", "old"); err != nil {
+		t.Fatal(err)
 	}
-	if err := s.Set("k", "v"); !errors.Is(err, s.failed) || !strings.Contains(err.Error(), "read-only") {
-		t.Fatalf("second Set error = %v, want read-only", err)
+	if err := s.db.View.Checkpoint(); err != nil { // so reads need only the file
+		t.Fatal(err)
 	}
+	s.db.Log.Close()
+	if err := s.Set("k", "new"); err == nil {
+		t.Fatal("Set with a closed log worked")
+	}
+	wantValue(t, s, "k", "old")
+}
+
+// TestTreeStoreCrash copies the files while the store is still open, as a
+// crash would leave them, and opens the copy.
+func TestTreeStoreCrash(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tree.db")
+	s := openTree(t, path)
+	for n := range 300 {
+		if err := s.Set(fmt.Sprintf("key%03d", n), strings.Repeat("v", n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crashed := filepath.Join(dir, "crashed.db")
+	for _, ext := range []string{"", "-wal"} {
+		raw, err := os.ReadFile(path + ext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(crashed+ext, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := openTree(t, crashed)
+	if !c.Repair().Needed() {
+		t.Fatal("no repair after a crash")
+	}
+	if n, err := c.Count(); err != nil || n != 300 {
+		t.Fatalf("Count = %d, %v; want 300", n, err)
+	}
+	wantValue(t, c, "key299", strings.Repeat("v", 299))
 }
 
 // TestTreeStoreRefusesLogFile opens a file of the old log-backed Store. It
@@ -106,6 +141,9 @@ func TestTreeStoreRefusesLogFile(t *testing.T) {
 	}
 	if got := fileSize(t, path); got != before {
 		t.Fatalf("log file went from %d to %d bytes", before, got)
+	}
+	if _, err := os.Stat(path + "-wal"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a write-ahead log was created next to it: %v", err)
 	}
 }
 

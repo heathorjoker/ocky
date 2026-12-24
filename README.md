@@ -42,7 +42,9 @@ command reads only the pages it needs.
   numbers them.
 - `btree/`: each tree node is one page. Leaves hold the records in key order
   and link to the next leaf; the nodes above them say where to go.
-- `store/`: `TreeStore` puts a lock and an fsync around the tree.
+- `wal/`: the write-ahead log, repair at start, and checkpoints.
+- `store/`: `TreeStore` puts a lock around the tree and sends every change
+  through the log.
 
 A key and its value together can be about 1,000 bytes.
 
@@ -51,11 +53,11 @@ A key and its value together can be about 1,000 bytes.
 - **Every page has a checksum**, so damaged bytes are reported, not used.
 - **If the program is killed**, every change that was answered with `OK` is
   still there.
-- **A power cut during a write can damage older data.** Pages are changed in
-  place, and there is no write-ahead log (WAL) yet to repair them.
+- **A power cut loses at most the change that was running**, and never leaves
+  half of one. Every change goes to a write-ahead log (`ocky-tree.db-wal`)
+  first; at the next start, ocky repairs the database from it.
 
-The log from bricks 2 and 3 (`store/log.go`) does survive that. It is not used
-at the moment and will come back as the WAL. Files it wrote cannot be opened
+Files written by the log of bricks 2 and 3 (`store/log.go`) cannot be opened
 by the program any more.
 
 ## Inside a page
@@ -105,7 +107,7 @@ go test -race ./...
 - [x] 3. Crash safety (checksums, recovery)
 - [x] 4. Pages (fixed-size disk blocks, slotted pages)
 - [x] 5. B+ tree on pages
-- [ ] 6. Write-ahead log
+- [x] 6. Write-ahead log
 - [ ] 7. Buffer pool
 - [ ] 8. Transactions
 - [ ] 9. Query language

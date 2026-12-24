@@ -1,6 +1,6 @@
 # Brick 6: Write-ahead log
 
-**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go`, `wal/commit.go`, `wal/view.go`, `wal/db.go` · **Status:** in progress
+**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go`, `wal/commit.go`, `wal/view.go`, `wal/db.go`, `store/treestore.go` · **Status:** done ✅
 
 ## The problem
 
@@ -67,7 +67,7 @@ The `ocky` program keeps working as it does now until the last step.
 7. Recovery: when ocky starts, finish what the log still holds ✅
 8. Power-cut tests: a pretend disk that loses, reorders and tears writes ✅
 9. The `ocky` program uses it (and a new database file gets its name synced,
-   see step 2)
+   see step 2) ✅
 
 Not in this brick: keeping many pages in RAM (the buffer pool, brick 7), and
 several `set`s that succeed or fail together (transactions, brick 8). Both
@@ -517,6 +517,44 @@ in normal use. Only a power cut at the wrong moment reveals them.
   No software can protect against that.
 - Damage to bytes that were already safely saved, like the one in the quick
   check on step 2.
+
+## Step 9: the `ocky` program uses the log
+
+The shell works exactly as before, but every `set` and `del` now takes this
+path:
+
+```mermaid
+flowchart LR
+  A["set dave rome"] --> B["basket<br/>(RAM)"]
+  B --> C[("log + ✓<br/>fsync")]
+  C --> D(["OK"])
+  C -.->|"at 1,000 pages<br/>and on exit"| E[("ocky-tree.db")]
+```
+
+| | Before brick 6 | Now |
+|---|---|---|
+| Files | `ocky-tree.db` | `ocky-tree.db` and `ocky-tree.db-wal` |
+| A `set` writes | its pages, straight into the database file | its pages and a ✓, at the end of the log |
+| Power cut during a split | half a split, a broken tree | nothing lost but the running `set` |
+| A failed write | the database became read-only | the change is thrown away; ocky keeps working |
+| After a crash, at start | nothing to do, nothing to repair with | `ocky: was not closed properly; repaired…` |
+
+Files from brick 5 open as they are: the database file did not change format.
+
+### A real test
+
+I started `ocky` six times, sent it hundreds of `set`s, and killed it with
+`kill -9` at a random moment each time. 459 `set`s had been answered with `OK`;
+afterwards the database had 463 keys. Nothing acknowledged was lost, and the 4
+extra were finished `set`s whose `OK` had not been printed yet.
+
+### What is still not perfect
+
+- Every `set` waits for its own fsync. Brick 8 (transactions) lets many
+  changes share one.
+- Reads of recently changed pages go to the log. Brick 7 (buffer pool) keeps
+  them in RAM.
+- See also [later ideas](later.md#a-log-that-belongs-to-another-database).
 
 ## Questions to think about
 

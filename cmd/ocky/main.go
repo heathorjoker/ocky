@@ -2,7 +2,8 @@
 //
 // Usage:
 //
-//	ocky [-db path]     open (or create) the database file, default ocky-tree.db
+//	ocky [-db path]     open (or create) the database file, default ocky-tree.db,
+//	                    and its write-ahead log next to it (ocky-tree.db-wal)
 //
 // Commands:
 //
@@ -52,8 +53,18 @@ func main() {
 	}
 	defer db.Close()
 
-	if n := db.RecoveredBytes(); n > 0 {
-		fmt.Fprintf(os.Stderr, "ocky: warning: removed an unfinished page (%d bytes) from the end of the file; nothing was stored in it\n", n)
+	if r := db.Repair(); r.Needed() {
+		fmt.Fprintf(os.Stderr, "ocky: was not closed properly; repaired the database from its log (%d changes copied", r.Changes)
+		if r.DroppedBytes > 0 {
+			fmt.Fprintf(os.Stderr, ", an unfinished change of %d bytes dropped; it never got its OK", r.DroppedBytes)
+		}
+		if r.HeaderRepaired {
+			fmt.Fprint(os.Stderr, ", damaged page 0 restored")
+		}
+		fmt.Fprintln(os.Stderr, ")")
+		if r.CheckpointErr != nil {
+			fmt.Fprintln(os.Stderr, "ocky: warning: could not copy the log into the database file yet:", r.CheckpointErr)
+		}
 	}
 
 	in := bufio.NewScanner(os.Stdin)

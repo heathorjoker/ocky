@@ -3,6 +3,7 @@ package wal
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/heathorjoker/ocky/pager"
 )
@@ -24,11 +25,12 @@ type Repair struct {
 	DroppedBytes   int64 // an unfinished change at the end of the log, thrown away
 	HeaderRepaired bool  // page 0 was damaged and was taken from the log
 	CheckpointErr  error // copying failed; the log still has everything
+	CutBytes       int64 // a partial page at the end of the database file, cut off
 }
 
 // Needed reports whether the database was not closed properly.
 func (r Repair) Needed() bool {
-	return r.Changes > 0 || r.DroppedBytes > 0 || r.HeaderRepaired
+	return r.Changes > 0 || r.DroppedBytes > 0 || r.HeaderRepaired || r.CutBytes > 0
 }
 
 // OpenDB opens the database at path and its log at path + "-wal", creating
@@ -48,25 +50,12 @@ func (r Repair) Needed() bool {
 // If step 3 fails, the database still opens: reads use the log until a later
 // checkpoint works. Repair.CheckpointErr says so.
 func OpenDB(path string) (*DB, error) {
-	log, err := Open(path+"-wal", pager.UsableSize)
+	db := &DB{}
+	err := db.open(path)
 	if err != nil {
-		return nil, err
-	}
-	db := &DB{Log: log}
-	db.Repair.Changes = len(log.Changes())
-	db.Repair.DroppedBytes = log.DroppedBytes()
-
-	db.File, err = pager.Open(path)
-	if errors.Is(err, pager.ErrChecksum) {
-		if db.Repair.HeaderRepaired, err = repairHeader(path, log); err == nil {
-			db.File, err = pager.Open(path)
+		if db.Log != nil {
+			db.Log.Close()
 		}
-	}
-	if err == nil {
-		db.View, err = NewView(db.File, log)
-	}
-	if err != nil {
-		log.Close()
 		if db.File != nil {
 			db.File.Close()
 		}
@@ -74,6 +63,38 @@ func OpenDB(path string) (*DB, error) {
 	}
 	db.Repair.CheckpointErr = db.View.Checkpoint()
 	return db, nil
+}
+
+func (db *DB) open(path string) error {
+	// The database file comes first, so that a file that is not ours is
+	// refused before a log is created next to it.
+	file, fileErr := pager.Open(path)
+	if fileErr != nil && !errors.Is(fileErr, pager.ErrChecksum) {
+		return fileErr
+	}
+	log, err := Open(path+"-wal", pager.UsableSize)
+	if err != nil {
+		return err
+	}
+	db.Log = log
+	db.Repair.Changes = len(log.Changes())
+	db.Repair.DroppedBytes = log.DroppedBytes()
+	if fileErr != nil {
+		if db.Repair.HeaderRepaired, err = repairHeader(path, log); err != nil {
+			return err
+		}
+		if file, err = pager.Open(path); err != nil {
+			return err
+		}
+	}
+	db.File = file
+	db.Repair.CutBytes = file.RecoveredBytes()
+	// A new database file's name must be safe too, not only its contents.
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	db.View, err = NewView(file, log)
+	return err
 }
 
 // repairHeader puts the newest page 0 from the log into the file and opens it

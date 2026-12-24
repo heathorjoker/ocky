@@ -6,58 +6,55 @@ import (
 	"sync"
 
 	"github.com/heathorjoker/ocky/btree"
-	"github.com/heathorjoker/ocky/pager"
+	"github.com/heathorjoker/ocky/wal"
 )
 
-// TreeStore is a key-value store that keeps everything in a B+ tree on disk.
-// Nothing is loaded at startup and nothing is kept in RAM: every call reads
-// the pages it needs.
+// TreeStore is a key-value store that keeps everything in a B+ tree on disk,
+// protected by a write-ahead log.
 //
-// Every change is on disk when Set or Delete returns. But changing pages in
-// place is not crash-safe yet: a power cut during a write can damage pages
-// that held older records. The log-backed Store does not have that problem;
-// a WAL will bring the same safety here.
+// Every change goes to the log first, as complete pages followed by a commit
+// mark, and Set or Delete return only once it is safe on disk. A power cut
+// can lose at most the change that was running, and never leaves half of
+// one. Now and then a checkpoint copies the pages into the database file.
 //
 // It is safe to use from many goroutines at once, as long as only one
-// process has the file open.
+// process has the files open.
 type TreeStore struct {
-	mu   sync.RWMutex
-	pg   *pager.Pager
-	tree *btree.Tree
-
-	// failed is the first write error. A change that stopped halfway leaves
-	// a tree that is safe to read but not to change, so later writes are
-	// refused.
-	failed error
+	mu     sync.RWMutex
+	db     *wal.DB
+	basket *wal.Basket // empty between changes
+	tree   *btree.Tree
 }
 
-// OpenTree opens the database in the page file at path, creating the file if
-// it does not exist.
+// OpenTree opens the database at path, and its log at path + "-wal",
+// creating them if needed. If ocky was not closed properly, it repairs the
+// database from the log first; Repair says what it did.
 func OpenTree(path string) (*TreeStore, error) {
-	pg, err := pager.Open(path)
+	db, err := wal.OpenDB(path)
 	if err != nil {
 		return nil, err
 	}
-	tree, err := btree.Open(pg)
+	s := &TreeStore{db: db, basket: wal.NewBasket(db.View)}
+	s.tree, err = btree.Open(s.basket)
 	if err == nil {
-		err = pg.Sync() // a new file just got its first leaf
+		err = db.View.Commit(s.basket) // a new database just got its first leaf
 	}
 	if err != nil {
-		pg.Close()
+		db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &TreeStore{pg: pg, tree: tree}, nil
+	return s, nil
 }
 
-// RecoveredBytes reports how many bytes of a partial last page were cut off
-// when the file was opened, or 0 if it was clean.
-func (s *TreeStore) RecoveredBytes() int64 { return s.pg.RecoveredBytes() }
+// Repair reports what OpenTree found and repaired after an earlier stop.
+func (s *TreeStore) Repair() wal.Repair { return s.db.Repair }
 
-// Close closes the file. The TreeStore must not be used afterwards.
+// Close copies everything into the database file, empties the log and
+// closes both. The TreeStore must not be used afterwards.
 func (s *TreeStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pg.Close()
+	return s.db.Close()
 }
 
 // Set stores value under key, replacing any previous value.
@@ -70,24 +67,28 @@ func (s *TreeStore) Delete(key string) error {
 	return s.change(func() error { return s.tree.Delete([]byte(key)) })
 }
 
-// change runs one change to the tree and makes sure it is on disk.
+// change runs one change to the tree. Its pages collect in the basket and go
+// to the log together. If anything fails, the basket is thrown away and the
+// change never happened.
 func (s *TreeStore) change(do func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.failed != nil {
-		return fmt.Errorf("read-only after an earlier write failed: %w", s.failed)
+	if err := do(); err != nil {
+		s.basket.Discard()
+		if errors.Is(err, btree.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
 	}
-	err := do()
-	switch {
-	case errors.Is(err, btree.ErrNotFound):
-		return ErrNotFound
-	case errors.Is(err, btree.ErrRecordTooLarge):
-		return err // refused before anything was written
-	case err == nil:
-		err = s.pg.Sync()
-	}
-	s.failed = err
-	return err
+	return s.db.View.Commit(s.basket)
+}
+
+// CheckpointErr returns why the last automatic checkpoint failed, or nil.
+// The changes are safe in the log either way.
+func (s *TreeStore) CheckpointErr() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db.View.CheckpointErr()
 }
 
 // Get returns the value stored under key, or ErrNotFound.
