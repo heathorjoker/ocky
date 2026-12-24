@@ -14,6 +14,7 @@ const wal = ['ocky-wal-playground', 'wal-playground.js'];
 const poolDemo = ['ocky-pool-demo', 'pool-demo.js'];
 const txDemo = ['ocky-tx-demo', 'tx-demo.js'];
 const queryDemo = ['ocky-query-demo', 'query-demo.js'];
+const netDemo = ['ocky-net-demo', 'net-demo.js'];
 
 export const BRICKS = [
   {
@@ -218,13 +219,22 @@ export const BRICKS = [
     ],
   },
   {
-    n: 10, title: 'Client and server over TCP', planned: true,
+    n: 10, title: 'Client and server over TCP', notes: 'brick-10-client-server',
     steps: [
-      { title: 'The idea', planned: true, adds: 'ocky runs as a server, and programs talk to it over the network.' },
-      { title: 'Wire protocol', planned: true, adds: 'Text lines with quoting, and one reply for every request.' },
-      { title: 'The server', planned: true, adds: 'One goroutine per connection, each with its own transaction.' },
-      { title: 'The client', planned: true, adds: 'ocky -connect host:port opens a shell to a server.' },
-      { title: 'Clean shutdown', planned: true, adds: 'Stopping without losing anything, and tests with many clients at once.' },
+      { title: 'One server, many clients', anchor: 'the-problem', demo: netDemo,
+        adds: 'One server owns the files, and clients talk to it over TCP on port 7070. The protocol is plain text: one line in, lines with a sign back.',
+        try: ['Send set name alice; get name and read the answer on the wire: .OK, .alice, $.'] },
+      { title: 'The protocol in code', anchor: 'step-2-the-protocol-in-code', demo: netDemo,
+        adds: 'WriteAnswer and ReadAnswer: output lines start with ., an error with ! and its column, and the end line is $, $* in a transaction, or $bye.',
+        try: ['begin; set a 1; get a ends with $*.', 'set a hello world: !12 and the message.', 'Press "A value with a line break".'] },
+      { title: 'The server', anchor: 'step-3-the-server', demo: netDemo,
+        adds: 'One goroutine and one session per connection. One writer at a time across all clients, readers see committed data, and a client that vanishes has its transaction rolled back.',
+        try: ['anna: begin; set anna 70. ben: get anna (100), then set ben 80 (it waits).', 'Then anna loses her connection: ben goes on, and anna=70 never happened.'] },
+      { title: 'The client: ocky -connect', anchor: 'step-4-the-client-and-two-new-ways-to-start-ocky', demo: netDemo,
+        adds: 'ocky -serve :7070 starts a server; ocky -connect host:7070 gives the same shell as before, with ocky*> and the ^, but the work happens on the server.',
+        try: ["anna: set city 'new york'; begin; set x 1, then exit. Read the server log."] },
+      { title: 'Shutting down cleanly', planned: true,
+        adds: 'Stopping the server without losing anything, and tests with many clients at once.' },
     ],
   },
 ];
