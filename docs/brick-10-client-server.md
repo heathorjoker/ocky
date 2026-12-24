@@ -58,7 +58,7 @@ server → client:   .OK
 
 1. What a client and a server are, and the protocol ✅
 2. The protocol in code: writing and reading answers ✅
-3. The server: one goroutine and one session per connection
+3. The server: one goroutine and one session per connection ✅
 4. The client: `ocky -connect host:7070`, and `ocky -serve :7070`
 5. Shutting down cleanly, and tests with many clients at once
 
@@ -71,19 +71,24 @@ Two functions, one for each side:
 | `WriteAnswer` | server | output lines, then an error if any, then the end line |
 | `ReadAnswer` | client | reads lines until the end line, and gives back the same answer |
 
-An example of what travels over the wire after
-`begin; set a hello world`:
+What travels over the wire for `begin; set a 1; get a`:
 
 ```
 .OK              ← begin
-!12 unexpected "world" after SET; use quotes …
-$*               ← end; a transaction is open
+.OK              ← set a 1
+.1               ← get a
+$*               ← end of the answer; a transaction is open
 ```
 
-Wait: `begin` ran although the line had a mistake? No. The parser checks the
-whole line first, so nothing ran, and the `.OK` above would not be sent. The
-real answer is only the `!` line and `$`. (The point of the example is the
-format.)
+And for a line with a mistake, `set a hello world`:
+
+```
+!12 unexpected "world" after SET; use quotes for text with spaces …
+$
+```
+
+Nothing ran (the parser checks the whole line first), so there are no output
+lines, only the error with its column, and the end.
 
 ### Things that could go wrong on a network
 
@@ -94,6 +99,46 @@ format.)
 | the other side sends nonsense | `ErrProtocol`, and the connection is closed |
 | the other side sends one endless line | refused after 1 MB, so nobody can fill the server's RAM |
 | the connection breaks in the middle | the reader notices the answer never ended |
+
+## Step 3: the server
+
+```mermaid
+sequenceDiagram
+  participant C as client
+  participant S as server
+  participant G as goroutine for this client
+  C->>S: connect
+  S->>G: start, with a new session
+  loop until EXIT or the client leaves
+    C->>G: one line
+    G->>G: session.Run(line)
+    G-->>C: answer, ending in $
+  end
+  G->>G: open transaction? roll it back
+```
+
+The main loop only **accepts** connections and starts a goroutine for each.
+Everything else happens in that goroutine, so a slow client never holds up the
+others.
+
+Each goroutine has its own **session**, so each client has its own
+transaction. The rules from brick 8 still apply across clients: one writer at a
+time, and readers see only committed data.
+
+### A client that vanishes
+
+If a client's connection breaks while it has a transaction open, its goroutine
+notices (the next read fails) and **rolls the transaction back**. Without that,
+the writer lock would stay taken forever, and every other client's `set` would
+wait for a client that will never come back.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestServer` | a conversation, byte for byte, with the error column |
+| `TestTwoClients` | Ben sees 100 while Anna's transaction is open, and 70 after her commit |
+| `TestDisconnectRollsBack` | a client vanishes mid-transaction: its change is gone, and the next writer is not blocked |
 
 ## Choices
 
