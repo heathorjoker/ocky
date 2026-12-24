@@ -62,7 +62,7 @@ leave.
 2. Page slots and a page table: a fixed number of slots, and a map from page
    number to slot, so a lookup is one step ✅
 3. Making room: when all slots are full, the **clock** algorithm picks a page
-   that was not used recently
+   that was not used recently ✅
 4. Changed pages go into the pool at commit, so reading them right after a
    `set` does not need the log
 5. Counting hits and misses, and a `stats` command in the shell
@@ -100,9 +100,48 @@ of the last committed state, which is exactly what reads should see.
 
 ### Not finished yet
 
-When every slot is taken, a new page simply is not kept. With 256 slots and a
-small database that is fine, but a big database would fill the pool with
-whatever came first and never change. Step 3 fixes that.
+When every slot is taken, a new page simply is not kept. Step 3 fixes that.
+
+## Step 3: making room with the clock
+
+When every slot is taken and a new page comes in, one page has to leave. The
+ideal would be the page that will not be needed for the longest time, but
+nobody knows the future. The usual guess: a page **not used recently** will
+probably not be needed soon either.
+
+"Least recently used" (LRU) keeps all pages in order of their last use. That
+means rearranging a list on every single read, under a lock. The **clock**
+gets nearly the same result much more cheaply:
+
+- Every slot has a mark. Reading a page sets its mark.
+- A hand points at one slot, like the hand of a clock.
+- To make room, the hand moves forward:
+  - marked page: **second chance**. Clear the mark, move on.
+  - unmarked page: it leaves.
+
+```
+   slot 0: page 9  ✓          hand at slot 0, all full, page 22 comes in
+   slot 1: page 1             slot 0 marked   → clear the mark, move on
+   slot 2: page 14 ✓          slot 1 unmarked → page 1 leaves, page 22 goes there
+   slot 3: page 3
+```
+
+A page read often, like the root, always has its mark back by the time the hand
+comes round again, so it stays without any special rule. A page read once and
+never again is gone after one round.
+
+### Why not just throw out a random page?
+
+That works surprisingly well too, but it may throw out the root, and then the
+very next `get` has to read it from disk again. The clock costs one bit per slot
+and keeps the pages that matter.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestSecondChance` | three slots, followed by hand: the marked page survives |
+| `TestHotPageStays` | 500 pages pass through 8 slots; the one page read in between never leaves |
 
 ## Choices
 
