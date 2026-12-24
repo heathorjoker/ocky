@@ -85,3 +85,11 @@ them out again instead of growing the file.
   somebody else's records.
 - **When:** once the WAL makes "merge and free the page" one step that either
   happens completely or not at all.
+
+## A log that belongs to another database
+
+If someone deletes `ocky-tree.db` but leaves `ocky-tree.db-wal`, the next
+start makes a new, empty database file and copies the old log into it, so
+old pages come back into a database where they do not belong. SQLite has the
+same weakness. A fix: write the log's random id into page 0 at every
+checkpoint, and refuse a log whose id does not match. (Brick 6, step 7)

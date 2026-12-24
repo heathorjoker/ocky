@@ -192,6 +192,33 @@ func open(f *os.File, readOnly bool) (*Pager, error) {
 	return p, nil
 }
 
+// RepairHeader writes a known good header page over a damaged one and waits
+// until it is on disk. usable is its usable bytes, as HeaderBytes builds them,
+// taken from somewhere safe such as a write-ahead log.
+//
+// It still refuses a file that does not start like an ocky page file.
+func RepairHeader(path string, usable []byte) error {
+	if _, err := HeaderRoot(usable); err != nil {
+		return fmt.Errorf("repair header: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := checkStart(f, info.Size()); err != nil {
+		return err
+	}
+	if _, err := f.WriteAt(seal(usable), 0); err != nil {
+		return fmt.Errorf("repair header: %w", err)
+	}
+	return f.Sync()
+}
+
 // checkStart looks only at the first bytes of the file. They must be the
 // magic, or as much of it as was written before a crash: header creation
 // that was interrupted can leave a short file or zeros.

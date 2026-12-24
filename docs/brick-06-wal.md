@@ -1,6 +1,6 @@
 # Brick 6: Write-ahead log
 
-**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go`, `wal/commit.go`, `wal/view.go` · **Status:** in progress
+**Branch:** `Brick6` · **Code:** `wal/wal.go`, `wal/basket.go`, `wal/commit.go`, `wal/view.go`, `wal/db.go` · **Status:** in progress
 
 ## The problem
 
@@ -64,7 +64,7 @@ The `ocky` program keeps working as it does now until the last step.
 4. Commit: the pages and a commit mark go to the log, then one fsync, then `OK` ✅
 5. Reading: the newest copy of a page wins, from the log or else from the file ✅
 6. Checkpoint: copy pages into the database file, then empty the log ✅
-7. Recovery: when ocky starts, finish what the log still holds
+7. Recovery: when ocky starts, finish what the log still holds ✅
 8. Power-cut tests: a pretend disk that loses, reorders and tears writes
 9. The `ocky` program uses it (and a new database file gets its name synced,
    see step 2)
@@ -420,6 +420,49 @@ order, front to back, instead of jumping around.
 
 If **page 0** is the half-written one, ocky refuses to open the database file,
 although the log has a good copy. Step 7 takes care of that.
+
+## Step 7: repair when ocky starts
+
+`OpenDB` opens the database file and its log together, and tidies up after a
+power cut or crash:
+
+```mermaid
+flowchart TD
+  A["1. read the log from the start"] --> B["cut off an unfinished<br/>change at the end"]
+  B --> C{"2. page 0 of the<br/>database file damaged?"}
+  C -->|yes| D["take the newest<br/>page 0 from the log"]
+  C -->|no| E
+  D --> E["3. checkpoint: copy all pages,<br/>fsync, empty the log"]
+  E --> F(["ready"])
+```
+
+After a proper close the log is already empty, and all three steps do nothing.
+
+### Why only page 0 needs special care
+
+Every other page is read from the log if the log has a copy, so a half-written
+one in the database file does no harm. But the database file checks page 0 the
+moment it opens, to see that it is an ocky file at all. If that page is
+half-written, the file would refuse to open, although the log has a good copy.
+So the good copy goes in first.
+
+If page 0 is damaged and the log has **no** copy, ocky refuses to open. Then
+something other than a power cut went wrong, and guessing would be worse.
+
+### What if the power goes out during the repair?
+
+The next start simply does it all again. That is safe because the log holds
+**finished pages**, not steps like "add 10". Copying "page 1 looks like this"
+once or five times gives the same page 1. And the log is emptied only at the
+very end, so every new start still finds everything.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestOpenDBAfterCrash` | 30 changes only in the log, plus an unfinished one: all 30 end up in the file, the unfinished one is gone, the log is empty |
+| `TestTornHeader` | a half-written page 0 is repaired from the log; without the log it stays an error |
+| `TestRepairStoppedAgain` | the power goes out during the repair, at every single point; the next start still gets everything |
 
 ## Questions to think about
 
