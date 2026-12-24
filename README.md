@@ -111,6 +111,6 @@ go test -race ./...
 - [x] 5. B+ tree on pages
 - [x] 6. Write-ahead log
 - [x] 7. Buffer pool
-- [ ] 8. Transactions
+- [x] 8. Transactions
 - [ ] 9. Query language
 - [ ] 10. TCP client/server

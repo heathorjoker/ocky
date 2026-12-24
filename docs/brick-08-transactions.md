@@ -1,6 +1,6 @@
 # Brick 8: Transactions
 
-**Branch:** `Brick8` · **Code:** `store/tx.go`, `store/treestore.go`, `cmd/ocky/main.go` · **Status:** in progress
+**Branch:** `Brick8` · **Code:** `store/tx.go`, `store/treestore.go`, `cmd/ocky/main.go` · **Status:** done ✅
 
 ## The problem
 
@@ -55,7 +55,7 @@ flowchart LR
 2. Begin, commit, rollback: one basket for the whole transaction, one ✓ ✅
 3. Isolation: one writer at a time, and readers see only committed data ✅
 4. Shell commands `begin`, `commit`, `rollback` ✅
-5. Crash tests: half a transaction never shows; and one fsync for many changes
+5. Crash tests: half a transaction never shows; and one fsync for many changes ✅
 
 ## Step 2: begin, commit, rollback
 
@@ -167,6 +167,30 @@ ocky> get ben
 
 The shell's commands are tested now too (`cmd/ocky/main_test.go`): a script of
 commands in, the exact output compared.
+
+## Step 5: crash tests, and the speed bonus
+
+### Half a transaction never shows
+
+The pretend disk from brick 6 now runs transactions of 1 to 12 changes each.
+About 130 power cuts per run, three runs: after every restart, each
+transaction is there **completely or not at all**. Never 5 of its 12 changes.
+
+That needed no new code. A transaction is one basket, and the log only counts a
+basket with a ✓ behind it.
+
+### One fsync for many changes
+
+Each commit waits once for the disk. So 100 `set`s:
+
+| | Time for 100 `set`s | fsyncs |
+|---|---|---|
+| each its own transaction | 465 ms | 100 |
+| all in one transaction | 7.3 ms | 1 |
+
+**64 times faster.** Waiting for the disk is by far the most expensive part of
+a change (about 4.6 ms each on this Mac), so the fewer waits, the better. This
+is why bulk loads in every database go into one big transaction.
 
 ## Choices
 

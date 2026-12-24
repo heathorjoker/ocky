@@ -137,11 +137,20 @@ func (s *powerCut) tick() {
 // never half of it.
 func TestPowerCut(t *testing.T) {
 	for seed := int64(1); seed <= 4; seed++ {
-		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) { powerCutRun(t, seed) })
+		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) { powerCutRun(t, seed, 1) })
 	}
 }
 
-func powerCutRun(t *testing.T, seed int64) {
+// TestPowerCutTransactions does the same with transactions of up to 12
+// changes each. A transaction must come back completely or not at all.
+func TestPowerCutTransactions(t *testing.T) {
+	for seed := int64(1); seed <= 3; seed++ {
+		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) { powerCutRun(t, seed, 12) })
+	}
+}
+
+// powerCutRun commits random changes in transactions of 1 to maxTx changes.
+func powerCutRun(t *testing.T, seed int64, maxTx int) {
 	path := filepath.Join(t.TempDir(), "cut.db")
 	start := openDB(t, path)
 	start.pg.Close()
@@ -174,9 +183,13 @@ func powerCutRun(t *testing.T, seed int64) {
 		t.Fatal(err)
 	}
 
-	states := []map[string]string{{}} // states[n]: after n acknowledged changes
+	states := []map[string]string{{}} // states[n]: after n acknowledged commits
 	want := map[string]string{}
+	txLeft := 0
 	for n := range 250 {
+		if txLeft == 0 {
+			txLeft = 1 + sim.rng.Intn(maxTx)
+		}
 		key := fmt.Sprintf("key%02d", sim.rng.Intn(60))
 		if _, ok := want[key]; ok && sim.rng.Intn(4) == 0 {
 			if err := tree.Delete([]byte(key)); err != nil {
@@ -186,6 +199,9 @@ func powerCutRun(t *testing.T, seed int64) {
 		} else {
 			want[key] = fmt.Sprintf("%0*d", 1+sim.rng.Intn(900), n)
 			put(t, tree, key, want[key])
+		}
+		if txLeft--; txLeft > 0 {
+			continue // the transaction goes on
 		}
 		if err := view.Commit(b); err != nil {
 			t.Fatal(err)
@@ -238,7 +254,7 @@ func powerCutRun(t *testing.T, seed int64) {
 	}
 	t.Logf("%d power cuts, %d kept the running change, %d dropped an unfinished one, %d repaired page 0",
 		len(sim.images), withRunning, dropped, repairedHeaders)
-	if len(sim.images) < 300 || withRunning == 0 || dropped == 0 {
+	if len(sim.images) < 300/maxTx || withRunning == 0 || dropped == 0 {
 		t.Fatal("the power cuts did not cover enough cases")
 	}
 }

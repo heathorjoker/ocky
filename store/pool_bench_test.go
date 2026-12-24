@@ -34,3 +34,43 @@ func BenchmarkGet(b *testing.B) {
 	hits, misses := after.Hits-before.Hits, after.Misses-before.Misses
 	b.ReportMetric(100*float64(hits)/float64(hits+misses), "%fromRAM")
 }
+
+// BenchmarkHundredSets stores 100 keys: alone, each is a transaction with its
+// own fsync; together, they share one.
+func BenchmarkHundredSets(b *testing.B) {
+	for _, together := range []bool{false, true} {
+		name := "one transaction each"
+		if together {
+			name = "all in one transaction"
+		}
+		b.Run(name, func(b *testing.B) {
+			s, err := OpenTree(filepath.Join(b.TempDir(), "bench.db"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer s.Close()
+			for range b.N {
+				if !together {
+					for i := range 100 {
+						if err := s.Set(fmt.Sprint("key", i), "value"); err != nil {
+							b.Fatal(err)
+						}
+					}
+					continue
+				}
+				tx, err := s.Begin()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for i := range 100 {
+					if err := tx.Set(fmt.Sprint("key", i), "value"); err != nil {
+						b.Fatal(err)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
