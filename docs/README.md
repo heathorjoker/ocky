@@ -26,6 +26,7 @@ previous brick, so the "why" only makes sense in sequence. For each brick:
 | 5 | [B+ tree](brick-05-btree.md) | `Brick5` | A wide, shallow tree of pages finds any key in 3–4 reads |
 | 6 | [Write-ahead log](brick-06-wal.md) | `Brick6` | Save every change in a log first, so a power cut can be repaired |
 | 7 | [Buffer pool](brick-07-buffer-pool.md) | `Brick7` | Keep often-used pages in RAM, so most reads need no disk |
+| 8 | [Transactions](brick-08-transactions.md) (in progress) | `Brick8` | Several changes count together: all or nothing |
 
 - [Playground: B+ tree and write-ahead log](playground-tree-and-wal.md): insert records
   and watch the tree, the log and the file change. Cut the power and see the repair.
