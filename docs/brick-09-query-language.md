@@ -61,7 +61,7 @@ STATS | HELP | EXIT
 2. The lexer: words, quoted strings and `;`, each with its position ✅
 3. The parser: statements out of tokens, with errors that say where ✅
 4. The executor: runs statements on the database, in or outside a
-   transaction, and returns results instead of printing them
+   transaction, and returns results instead of printing them ✅
 5. The shell uses all three, and points at mistakes with `^`
 
 ## Step 2: the lexer
@@ -147,6 +147,43 @@ Every token knows its column, so every error can point at it:
 The `FROM`, `TO` and `LIMIT` clauses can come in any order, but each only once.
 Keywords are recognised only where they can stand, so `GET from` simply looks
 up the key `from`.
+
+## Step 4: the executor
+
+A **session** runs statements for one user. It remembers one thing: whether a
+transaction is open.
+
+| Statement | Outside a transaction | Inside one |
+|---|---|---|
+| `SET`, `DEL` | a transaction of its own: saved at once | goes into the open transaction |
+| `GET`, `KEYS`, `SCAN`, `COUNT` | the committed state | sees the transaction's own changes |
+| `BEGIN` | opens one | error: already open |
+| `COMMIT`, `ROLLBACK` | error: none open | ends it |
+
+It returns **results**, not text:
+
+| Result | Example | Printed as |
+|---|---|---|
+| OK | `SET` | `OK` |
+| value | `GET alice` | `oslo` |
+| nil | `GET nobody` | `(nil)` |
+| rows | `SCAN` | `bob = paris` per line |
+| number | `COUNT` | `3` |
+
+The shell turns these into text. In brick 10, a server will send them over the
+network instead, and nothing here has to change.
+
+### When does a line stop?
+
+`Run` takes a whole line:
+
+1. It parses **all** of it first. A mistake anywhere means nothing runs, not
+   even the statements before it.
+2. Then it runs the statements in order and stops at the first one that fails,
+   returning the results so far.
+
+So `set a 1; set b` changes nothing (a mistake in the text), while
+`begin; set a 1; begin` runs two statements and then reports "already open".
 
 ## Choices
 
