@@ -11,6 +11,7 @@ import (
 
 	"github.com/heathorjoker/ocky/btree"
 	"github.com/heathorjoker/ocky/pager"
+	"github.com/heathorjoker/ocky/pool"
 )
 
 var _ Source = (*View)(nil)
@@ -193,6 +194,7 @@ func TestDamagedCopyIsAnError(t *testing.T) {
 	db := openDB(t, filepath.Join(t.TempDir(), "view.db"))
 	put(t, db.tree, "dave", "cairo")
 	db.commit(t)
+	db.view.pool = pool.New(PoolPages) // empty, so the read has to go to the log
 	at := db.view.newest[db.view.Root()].offset + 100
 	if _, err := db.disk.file.WriteAt([]byte{0xAB}, at); err != nil {
 		t.Fatal(err)
