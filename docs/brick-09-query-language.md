@@ -58,11 +58,52 @@ STATS | HELP | EXIT
 ## Plan
 
 1. What a query language is, and the three stages ✅
-2. The lexer: words, quoted strings and `;`, each with its position
+2. The lexer: words, quoted strings and `;`, each with its position ✅
 3. The parser: statements out of tokens, with errors that say where
 4. The executor: runs statements on the database, in or outside a
    transaction, and returns results instead of printing them
 5. The shell uses all three, and points at mistakes with `^`
+
+## Step 2: the lexer
+
+The lexer reads characters from left to right and cuts them into **tokens**.
+It knows only four kinds:
+
+| Kind | Looks like | Example |
+|---|---|---|
+| word | anything up to the next space, quote or `;` | `SET`, `alice`, `a-b.c` |
+| string | text in `'…'` or `"…"` | `'hello world'` becomes `hello world` |
+| `;` | a semicolon | separates statements |
+| end | the end of the text | always the last token |
+
+```
+SET 'my key' "it's" ; GET x
+└┬┘ └──┬───┘ └─┬──┘ ┬ └┬┘ ┬
+word string string  ; word word  end
+ 0    4      13    20  22 26
+```
+
+Each token remembers its **position**, the column where it starts. The lexer
+does not need it, but the parser does: when something is wrong, it can point
+at the exact place.
+
+### Quotes inside quotes
+
+Write the quote twice: `'it''s'` is the string `it's`. Or use the other kind:
+`"it's"`. SQL works the same way.
+
+### What the lexer does not know
+
+Whether `set` is a command or a key. In `GET set`, it is a key. The lexer
+calls both "word", and the parser decides from where the word stands. That way
+no word is forbidden as a key.
+
+The only mistake the lexer itself can find is a quote that never closes:
+
+```
+set a 'oops
+      ^ this ' is never closed
+```
 
 ## Choices
 
