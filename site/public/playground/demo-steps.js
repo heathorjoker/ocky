@@ -11,6 +11,7 @@ const pager = ['ocky-pager-demo', 'pager-demo.js'];
 const pages = ['ocky-pages-playground', 'pages-playground.js'];
 const tree = ['ocky-btree-playground', 'btree-playground.js'];
 const wal = ['ocky-wal-playground', 'wal-playground.js'];
+const poolDemo = ['ocky-pool-demo', 'pool-demo.js'];
 
 export const BRICKS = [
   {
@@ -155,13 +156,22 @@ export const BRICKS = [
     ],
   },
   {
-    n: 7, title: 'Buffer pool', planned: true,
+    n: 7, title: 'Buffer pool', notes: 'brick-07-buffer-pool',
     steps: [
-      { title: 'Why a RAM cache', planned: true, adds: 'Reading a page from disk is slow. Keeping recently used pages in RAM makes most reads free.' },
-      { title: 'Page slots and a page table', planned: true, adds: 'A fixed number of page slots in RAM, and a table from page ID to slot.' },
-      { title: 'Eviction by clock', planned: true, adds: 'When all slots are full, a clock hand gives each page a second chance before it is thrown out.' },
-      { title: 'Committed pages stay in RAM', planned: true, adds: 'After a commit the pages stay cached, so reads skip the log.' },
-      { title: 'Hits, misses and stats', planned: true, adds: 'Counts of cache hits and misses, and a stats command.' },
+      { title: 'Why a RAM cache', anchor: 'the-problem', demo: poolDemo,
+        adds: 'Every page read goes to a file, even the root that every get needs. Reading RAM is about a thousand times faster.',
+        try: ['Get a key and count the disk reads: three for one lookup.', 'Get the same key again: three more. Nothing is remembered.'] },
+      { title: 'Page slots and a page table', anchor: 'step-2-page-slots-and-a-page-table', demo: poolDemo,
+        adds: 'A fixed number of slots in RAM, and a page table from page number to slot, so finding a page is one step. A committed change drops its old pages from the pool.',
+        try: ['Get c twice: the second time, every page is a hit.', 'Fill all the slots: new pages are simply not kept yet.', 'Set c: its leaf is dropped from the pool.'] },
+      { title: 'Making room with the clock', anchor: 'step-3-making-room-with-the-clock', demo: poolDemo,
+        adds: 'When the slots are full, a hand goes round: a marked page gets a second chance, the first unmarked one leaves. Pages read often, like the root, keep their mark and stay.',
+        try: ['Read every key a to z and watch the hand.', 'Notice that the root stays, even with only 3 slots, while the leaves come and go.'] },
+      { title: 'Changed pages go into the pool', anchor: 'step-4-changed-pages-go-into-the-pool-at-commit', demo: poolDemo,
+        adds: 'At commit, after the fsync, the new version of each changed page goes straight into the pool, so reading it right after a set needs no disk.',
+        try: ['Set c, then get c: zero disk reads.'] },
+      { title: 'Hits, misses and stats', planned: true,
+        adds: 'Counts of hits and misses, and a stats command in the shell.' },
     ],
   },
   {
