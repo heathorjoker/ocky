@@ -65,7 +65,7 @@ The `ocky` program keeps working as it does now until the last step.
 5. Reading: the newest copy of a page wins, from the log or else from the file ✅
 6. Checkpoint: copy pages into the database file, then empty the log ✅
 7. Recovery: when ocky starts, finish what the log still holds ✅
-8. Power-cut tests: a pretend disk that loses, reorders and tears writes
+8. Power-cut tests: a pretend disk that loses, reorders and tears writes ✅
 9. The `ocky` program uses it (and a new database file gets its name synced,
    see step 2)
 
@@ -463,6 +463,60 @@ very end, so every new start still finds everything.
 | `TestOpenDBAfterCrash` | 30 changes only in the log, plus an unfinished one: all 30 end up in the file, the unfinished one is gone, the log is empty |
 | `TestTornHeader` | a half-written page 0 is repaired from the log; without the log it stays an error |
 | `TestRepairStoppedAgain` | the power goes out during the repair, at every single point; the next start still gets everything |
+
+## Step 8: power-cut tests with a pretend disk
+
+All the earlier tests stop the program at chosen points. But a real disk is
+nastier than that. After a power cut, the only promise is: **what was synced
+is there**. Everything written since the last fsync may be:
+
+| | Example |
+|---|---|
+| **lost** | the last two pages never reached the disk |
+| **saved out of order** | the ✓ is there, a page before it is not |
+| **torn** | only the first 1,024 bytes of a page arrived |
+
+So the test runs ocky on a **pretend disk**. The program uses real files, but
+the pretend disk remembers which writes were synced. Every third disk
+operation, it works out what a power cut *right then* could have left behind,
+picking at random which unsynced writes get lost, torn or saved, and in which
+order. That gives a **crash image**: a database file and a log, as you would
+find them after the restart.
+
+```mermaid
+flowchart LR
+  A["250 random changes,<br/>checkpoint every 15 pages"] --> B["every 3rd disk operation:<br/>make a crash image"]
+  B --> C["open each image<br/>like after a restart"]
+  C --> D{"all acknowledged<br/>changes there?"}
+```
+
+Each image must contain **every change that got its `OK`**. The change that was
+running at that moment may be there or not, but never half of it.
+
+### Results
+
+About 340 power cuts per run, four runs. In every one, nothing acknowledged
+was lost. Some images kept the running change, some dropped an unfinished one,
+and a few needed page 0 repaired from the log.
+
+### Does the test really catch mistakes?
+
+I broke ocky on purpose, twice:
+
+| Mistake | What the test said |
+|---|---|
+| no fsync of the database file before emptying the log | a crash image had a damaged page 0 and no copy left in the log |
+| no fsync after the ✓ | a change that got its `OK` was missing |
+
+Both are exactly the bugs a WAL exists to prevent, and neither would show up
+in normal use. Only a power cut at the wrong moment reveals them.
+
+### What it does not cover
+
+- A disk that **lies** about fsync (some cheap drives say "saved" too early).
+  No software can protect against that.
+- Damage to bytes that were already safely saved, like the one in the quick
+  check on step 2.
 
 ## Questions to think about
 

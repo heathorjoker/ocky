@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 )
 
@@ -96,7 +97,7 @@ var (
 // A Pager is not safe for concurrent use; the layer above it is
 // expected to hold a lock.
 type Pager struct {
-	f              *os.File
+	f              File
 	numPages       uint32
 	root           PageID // from the header page; 0 = none
 	readOnly       bool
@@ -129,6 +130,20 @@ func Open(path string) (*Pager, error) {
 	return p, nil
 }
 
+// File is what the pager needs from a file. *os.File is one; tests use files
+// that pretend to lose writes in a power cut.
+type File interface {
+	io.ReaderAt
+	io.WriterAt
+	Stat() (os.FileInfo, error)
+	Truncate(size int64) error
+	Sync() error
+	Close() error
+}
+
+// OpenFile is Open for a file that is already open.
+func OpenFile(f File) (*Pager, error) { return open(f, false) }
+
 // OpenReadOnly opens an existing page file for reading only, for tools that
 // look at a file without changing it.
 //
@@ -149,7 +164,7 @@ func OpenReadOnly(path string) (*Pager, error) {
 	return p, nil
 }
 
-func open(f *os.File, readOnly bool) (*Pager, error) {
+func open(f File, readOnly bool) (*Pager, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -222,7 +237,7 @@ func RepairHeader(path string, usable []byte) error {
 // checkStart looks only at the first bytes of the file. They must be the
 // magic, or as much of it as was written before a crash: header creation
 // that was interrupted can leave a short file or zeros.
-func checkStart(f *os.File, size int64) error {
+func checkStart(f File, size int64) error {
 	start := make([]byte, min(size, int64(len(fileMagic))))
 	if _, err := f.ReadAt(start, 0); err != nil {
 		return err
