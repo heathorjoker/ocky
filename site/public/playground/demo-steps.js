@@ -136,7 +136,7 @@ export const BRICKS = [
         try: ['Pause during an insert and see the changed pages marked as only in RAM.'] },
       { title: 'Commit', anchor: 'step-4-commit', demo: wal,
         adds: 'The basket goes to the log, then a commit mark, then one fsync, and only then OK.',
-        try: ['Watch the commit mark ✓ and the OK arrive together.', 'Cut the power before the ✓: that change is gone, and nobody was told OK.'] },
+        try: ['Watch the commit mark ✓ and the OK arrive together.', 'Notice that the database file is not touched at all.'] },
       { title: 'Reading the newest copy', anchor: 'step-5-reading-the-newest-copy', demo: wal,
         adds: 'A page may be newer in the log than in the file. Reads take the newest copy from the log, or else from the file.',
         try: ['Insert, then look up a key: the page comes from the log.'] },

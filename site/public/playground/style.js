@@ -20,6 +20,7 @@ button.main { background: var(--accent); border-color: var(--accent); color: #ff
 .tabs button { border-radius: 99px; padding-inline: 1rem; }
 .tabs button[aria-pressed=true] { background: var(--strong); color: var(--sl-color-black, #fff); border-color: var(--strong); }
 .note { margin: 0; padding: 0.6rem 1rem 0; font-size: 0.88rem; }
+.page0.changed { color: #b45309; font-weight: 600; }
 .error { margin: 0; padding: 0 1rem 0.8rem; color: var(--strong); font-weight: 600; }
 .error:empty { display: none; }
 .say { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap;

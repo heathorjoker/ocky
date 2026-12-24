@@ -118,7 +118,7 @@ export class WalDB {
     this.answer('OK');
     this.step(`The commit mark ✓ completes the change. ocky waits until these ${size} bytes are safely on disk, and only then answers OK. The database file has not been touched.`, { entry: this.wal.length - 1, commit: true, page: changed.findLast((p) => p.type === 'leaf')?.id }, { committed: changed.map((p) => p.id) });
 
-    if (this.copies >= LIMIT) this.copyToFile(`The log now holds ${this.copies} page copies, and the limit here is ${LIMIT}. So ocky starts a checkpoint by itself.`);
+    if (this.auto !== false && this.copies >= LIMIT) this.copyToFile(`The log now holds ${this.copies} page copies, and the limit here is ${LIMIT}. So ocky starts a checkpoint by itself.`);
     return this.steps;
   }
 

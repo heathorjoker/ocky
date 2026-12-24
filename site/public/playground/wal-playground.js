@@ -147,6 +147,11 @@ class WalPlayground extends Playground {
 
   build(pageSize, records, text) {
     this.db = new WalDB(pageSize);
+    // Which step of brick 6 to show; without the attribute, everything.
+    const step = +(this.getAttribute('step') ?? 99);
+    this.db.auto = step >= 6; // checkpoints arrive in step 6
+    this.$('[data-do=checkpoint]').hidden = step < 6;
+    this.$('[data-do=crash]').hidden = step < 7; // repair at start is step 7
     const skipped = records.filter(([k, v]) => this.db.check(k, v)).map(([k]) => k);
     for (const [k, v] of records) if (!skipped.includes(k)) this.db.put(k, v);
     this.db.checkpoint();
@@ -313,7 +318,8 @@ class WalPlayground extends Playground {
     );
     if (!wal.length) this.$('.wal').append(make('li', 'empty', 'Empty'));
     const copies = wal.filter((e) => e.kind === 'page').length;
-    this.id$('walInfo').textContent = `on disk, ${wal.reduce((n, e) => n + e.length, 0)} bytes, ${copies} of ${LIMIT} page copies until a checkpoint`;
+    this.id$('walInfo').textContent = `on disk, ${wal.reduce((n, e) => n + e.length, 0)} bytes, ` + (this.db.auto === false ? `${copies} page copies; nothing empties it until checkpoints arrive in step 6` : `${copies} of ${LIMIT} page copies until a checkpoint`);
+    this.id$('limit').hidden = this.db.auto === false;
     this.$('.limit i').style.width = `${Math.min(100, (copies / LIMIT) * 100)}%`;
   }
 

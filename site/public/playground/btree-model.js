@@ -209,6 +209,139 @@ export class Tree {
     return this.steps;
   }
 
+  // A copy to try something on without changing this tree.
+  clone() {
+    const t = Object.assign(Object.create(Tree.prototype), structuredClone({ pageSize: this.pageSize, end: this.end, nextId: this.nextId, root: this.root, split: null }));
+    t.pages = structuredClone(this.pages);
+    t.steps = [];
+    return t;
+  }
+
+  // Which kind of split a put would need: null, 'leaf' or 'inner'.
+  splits(key, value) {
+    const steps = this.clone().put(key, value);
+    const pages = new Map(steps[0].state.pages.map((p) => [p.id, p]));
+    const full = steps.filter((s) => s.focus.full).map((s) => pages.get(s.focus.page)?.type ?? 'inner');
+    return full.includes('inner') ? 'inner' : full.length ? 'leaf' : null;
+  }
+
+  // Less than a quarter in use: btree/delete.go's nearlyEmpty.
+  nearlyEmpty(page) {
+    return this.used(page) < Math.floor(this.capacity / 4);
+  }
+
+  // Delete as in btree/delete.go: take the record out of its leaf, then
+  // merge nearly empty nodes with a neighbour, from the leaf up, and drop a
+  // root that has only one child left.
+  delete(key) {
+    this.steps = [];
+    const { leaf, path } = this.descend(key);
+    const reads = path.length + 1;
+    const { at, found } = this.search(leaf, key);
+    if (!found) {
+      this.step(`Read ${reads}: page ${leaf.id}, a leaf. ${key} is not there, so there is nothing to delete.`, { page: leaf.id, token: key, miss: true, read: reads });
+      return this.steps;
+    }
+    this.step(`Read ${reads}: page ${leaf.id}, a leaf. ${key} is in slot ${at}.`, { page: leaf.id, record: key, token: key, read: reads });
+    leaf.slots.splice(at, 1);
+    const quarter = Math.floor(this.capacity / 4);
+    this.step(`${key} is taken out of page ${leaf.id}. Its slot is gone and its bytes become a hole. The page now uses ${this.used(leaf)} of ${this.capacity} bytes.`, { page: leaf.id });
+
+    let node = leaf;
+    let level = path.length;
+    for (; level > 0; level--) {
+      const parent = path[level - 1].page;
+      let merged = false;
+      while (this.nearlyEmpty(node)) {
+        const i = this.childIndex(parent, key);
+        let done = false;
+        for (const s of [i, i + 1]) {
+          if (s < 0 || s >= parent.slots.length) continue;
+          const left = s === i ? this.childAt(parent, i - 1) : node;
+          const right = s === i ? node : this.childAt(parent, i + 1);
+          const sep = parent.slots[s].key;
+          const entries = left.slots.slice();
+          if (left.type === 'inner') entries.push({ key: sep, child: right.link, len: recordLength({ key: sep }, false) });
+          entries.push(...right.slots);
+          if (entries.reduce((n, e) => n + SLOT + e.len, 0) > this.capacity) {
+            this.step(`Page ${node.id} is less than a quarter full (${this.used(node)} of ${this.capacity} bytes, limit ${quarter}). Its neighbour page ${(s === i ? left : right).id} is too full to take its records, so it stays as it is.`, { page: node.id, also: [left.id, right.id] });
+            continue;
+          }
+          this.step(`Page ${node.id} is less than a quarter full: ${this.used(node)} of ${this.capacity} bytes, below ${quarter}. Together with page ${(s === i ? left : right).id} it fits in one page, so the two merge.`, { page: node.id, also: [left.id, right.id] });
+          const link = left.type === 'inner' ? left.link : right.link;
+          this.rebuild(left, entries);
+          left.link = link;
+          parent.slots.splice(s, 1);
+          this.pages.delete(right.id);
+          this.step(
+            left.type === 'leaf'
+              ? `Page ${left.id} takes all the records. The signpost ${sep} in page ${parent.id} is thrown away, and page ${right.id} is not used any more. A merge is a split played backwards.`
+              : `Inner pages ${left.id} and ${right.id} merge. The signpost ${sep} comes back down from page ${parent.id}, because it is needed again between the two halves.`,
+            { page: left.id, also: [parent.id] },
+          );
+          node = left;
+          merged = done = true;
+          break;
+        }
+        if (!done) break;
+      }
+      if (!merged) break; // the parent did not change
+      node = parent;
+    }
+    if (level === 0) {
+      let top = this.pages.get(this.root);
+      while (top.type === 'inner' && !top.slots.length) {
+        const old = top.id;
+        this.root = top.link;
+        this.pages.delete(old);
+        top = this.pages.get(this.root);
+        this.step(`Page ${old}, the root, has no signposts left and only one child. That child, page ${this.root}, becomes the root, and the tree is one level shorter. Like growing, shrinking happens only at the top.`, { page: this.root });
+      }
+    }
+    this.step(`${key} is deleted. ${this.pages.size === 1 ? 'The tree is a single leaf.' : `The tree has ${plural(this.pages.size, 'page')} in use.`}`, { page: this.pages.has(node.id) ? node.id : this.root });
+    return this.steps;
+  }
+
+  // The child slot for key in an inner page: -1 is the leftmost child.
+  childIndex(page, key) {
+    const { at, found } = this.search(page, key);
+    return found ? at : at - 1;
+  }
+  childAt(page, i) {
+    return this.pages.get(i < 0 ? page.link : page.slots[i].child);
+  }
+
+  // Scan as in btree/scan.go: walk down once to from, then follow the
+  // leaf links, handing out keys with from <= key < to.
+  scan(from, to) {
+    this.steps = [];
+    const { leaf, path } = this.descend(from);
+    let reads = path.length + 1;
+    let page = leaf;
+    let { at } = this.search(page, from);
+    const got = [];
+    for (;;) {
+      const here = [];
+      let stop = false;
+      for (; at < page.slots.length; at++) {
+        const s = page.slots[at];
+        if (to && compare(s.key, to) >= 0) { stop = true; break; }
+        here.push(s.key);
+        got.push(s.key);
+      }
+      const what = here.length ? `It hands out ${here.join(', ')}.` : 'Nothing from here is in the range.';
+      this.step(`Read ${reads}: page ${page.id}, a leaf. ${what}${stop ? ` ${page.slots[at].key} is not below ${to}, so the scan stops.` : ''}`, { page: page.id, probes: here, read: reads, token: here.length ? undefined : from });
+      if (stop || !page.link) break;
+      const next = page.link;
+      this.step(`The end of page ${page.id}: its link points to the next leaf, page ${next}. No need to go back up the tree.`, { page: page.id, edge: [page.id, next] });
+      page = this.pages.get(next);
+      at = 0;
+      reads++;
+    }
+    this.step(`${got.length ? `${plural(got.length, 'key')} from ${from || 'the start'} up to ${to || 'the end'}${to ? ' (not including it)' : ''}: ${got.join(', ')}.` : 'No keys in that range.'} ${plural(reads, 'page read')}: ${path.length} on the way down, then one per leaf.`, { page: page.id, probes: got });
+    return this.steps;
+  }
+
   // Where to cut so that both halves are as even in bytes as possible.
   cutLeaf(entries) {
     const sizes = entries.map((e) => e.len + SLOT);
@@ -345,6 +478,28 @@ export class LogStore {
         : `Then the map in RAM changes ${key} from ${old} to ${value}. The old line stays in the log.`,
       { map: key },
     );
+    return this.steps;
+  }
+
+  del(key) {
+    this.steps = [];
+    if (!this.map.has(key)) {
+      this.step(`${key} is not in the map, so nothing is written.`, { miss: true });
+      return this.steps;
+    }
+    const length = 4 + 1 + 4 + 4 + size(key);
+    this.log.push({ offset: this.size, length, key, op: 'del' });
+    this.size += length;
+    this.step(`A delete record (${length} bytes) is added to the end of the log. The old records for ${key} stay in the file.`, { log: this.log.length - 1 });
+    this.map.delete(key);
+    this.step(`Then ${key} is removed from the map in RAM.`);
+    return this.steps;
+  }
+
+  scan(from, to) {
+    this.steps = [];
+    const keys = [...this.map.keys()].filter((k) => compare(k, from) >= 0 && (!to || compare(k, to) < 0)).sort(compare);
+    this.step(`A map has no order, so ocky must look at all ${this.map.size} keys, keep the ones in the range and sort them: ${keys.join(', ') || 'none'}.`);
     return this.steps;
   }
 

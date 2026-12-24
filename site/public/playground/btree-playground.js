@@ -27,6 +27,12 @@ const html = `
     <label>Value<input name="value" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <button class="main">Insert</button>
     <button type="button" data-do="get">Look up key</button>
+    <button type="button" data-do="del" data-id="delBtn">Delete key</button>
+  </form>
+  <form class="bar" data-id="scanBar">
+    <label>From<input name="from" maxlength="40" value="c" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label>To (not included)<input name="to" maxlength="40" value="m" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <button>Scan the range</button>
   </form>
   <div class="bar">
     <label data-id="sizeLabel">Page size<select name="size"></select></label>
@@ -45,6 +51,7 @@ const html = `
     </div>
   </div>
   <div data-id="tree">
+    <p class="note page0" data-id="page0"></p>
     <div class="stage"><svg role="group" aria-label="The B+ tree"></svg></div>
     <div class="inside">
       <h3 data-id="title"></h3>
@@ -166,6 +173,13 @@ export class Playground extends HTMLElement {
     this.$('.legend').innerHTML = LEGEND.map(([k, t]) => `<span><i class="k-${k}"></i>${t}</span>`).join('');
 
     this.$('form').addEventListener('submit', (e) => { e.preventDefault(); this.insert(); });
+    this.id$('scanBar')?.addEventListener('submit', (e) => { e.preventDefault(); this.scan(); });
+    // Which step of brick 5 to show; without the attribute, everything.
+    const step = +(this.getAttribute('step') ?? 99);
+    this.f = { split: step >= 4, inner: step >= 5, root: step >= 6, del: step >= 7, scan: step >= 8, log: step >= 9 };
+    if (this.id$('delBtn')) this.id$('delBtn').hidden = !this.f.del;
+    if (this.id$('scanBar')) this.id$('scanBar').hidden = !this.f.scan;
+    if (!this.f.log) this.$('.tabs')?.setAttribute('hidden', '');
     root.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-do], button[data-view]');
       if (b?.dataset.view) this.show(b.dataset.view);
@@ -198,8 +212,9 @@ export class Playground extends HTMLElement {
   reset() {
     this.data = START.slice();
     this.suggestion = 0;
-    this.$('[name=size]').value = 64;
-    this.build(64, 'Page 1 holds three records and is almost full. Insert one more and watch it split.');
+    const size = this.f.split ? 64 : 128;
+    this.$('[name=size]').value = size;
+    this.build(size, this.f.split ? 'Page 1 holds three records and is almost full. Insert one more and watch it split.' : 'One leaf with three records. Insert more and click the page to see its bytes. It can\u2019t split yet, so it stops when it is full.');
     this.suggest();
   }
 
@@ -259,12 +274,37 @@ export class Playground extends HTMLElement {
     if (!r) return;
     if (!r.value) return this.error('Type a value too.');
     const isNew = !this.data.some(([k]) => k === r.key);
-    const problem = isNew && this.tree.pages.size && this.count() >= MAX_RECORDS ? `That’s ${MAX_RECORDS} records, enough for this drawing. Press Start over to begin again.` : this.tree.check(r.key, r.value);
+    const problem = isNew && this.tree.pages.size && this.count() >= MAX_RECORDS ? `That’s ${MAX_RECORDS} records, enough for this drawing. Press Start over to begin again.` : this.tree.check(r.key, r.value) || this.limit(r.key, r.value);
     if (problem) return this.error(problem);
     this.error('');
     this.data.push([r.key, r.value]);
     this.start(this.tree.put(r.key, r.value), this.store.put(r.key, r.value), true);
     this.suggest();
+  }
+
+  // Before step 4 nothing splits, before step 5 only leaves do.
+  limit(key, value) {
+    if (this.f.split && this.f.inner) return '';
+    const kind = this.tree.splits(key, value);
+    if (kind && !this.f.split) return 'The page is full, and at this step ocky cannot split a page yet: that comes in step 4. Press Start over, or choose a bigger page size.';
+    if (kind === 'inner' && !this.f.inner) return 'That would need the root to split too. At this step only leaves can split: inner pages split in step 5.';
+    return '';
+  }
+
+  del() {
+    const r = this.read();
+    if (!r) return;
+    this.error('');
+    this.data = this.data.filter(([k]) => k !== r.key);
+    this.start(this.tree.delete(r.key), this.store.del(r.key), true);
+  }
+
+  scan() {
+    const from = this.$('[name=from]').value.trim();
+    const to = this.$('[name=to]').value.trim();
+    if (to && from && to <= from) return this.error('To must come after From.');
+    this.error('');
+    this.start(this.tree.scan(from, to), this.store.scan(from, to), true);
   }
 
   get() {
@@ -288,6 +328,7 @@ export class Playground extends HTMLElement {
       this.suggest();
       const k = this.$('[name=key]').value, v = this.$('[name=value]').value;
       if (this.tree.check(k, v)) continue;
+      if (this.limit(k, v)) break;
       this.data.push([k, v]);
       this.tree.put(k, v);
       this.store.put(k, v);
@@ -295,6 +336,7 @@ export class Playground extends HTMLElement {
     }
     this.suggest();
     const made = this.tree.pages.size - before;
+    if (added < 10) return this.rest(added ? `Added ${added} records; then the page was full. At this step it cannot split yet.` : 'There is no room left, and at this step a page cannot split yet.');
     this.rest(`Added 10 records at once. ${made ? `Splits made ${made} new page${made === 1 ? '' : 's'}.` : 'They all fit, so no page had to split.'} Try looking one of them up.`);
   }
 
@@ -377,7 +419,7 @@ export class Playground extends HTMLElement {
     const tree = this.view === 'tree';
     this.shadowRoot.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === this.view));
     this.id$('note').textContent = tree
-      ? 'ocky’s code can now grow a tree like this one, splitting pages all the way up to the root. The ocky program stores all its data in such a tree.'
+      ? (!this.f.split ? 'At this step the tree is a single leaf: Put and Get work inside one page.' : !this.f.inner ? 'At this step a full leaf can split, and a root appears above. Inner pages cannot split yet.' : !this.f.log ? 'Pages split all the way up to the root, so the tree grows taller.' : 'ocky’s code grows a tree like this one, splitting pages all the way up to the root. The ocky program stores all its data in such a tree.')
       : 'This is how ocky worked before brick 5. The same records are in both views.';
     this.id$('tree').hidden = !tree;
     this.id$('log').hidden = tree;
@@ -389,6 +431,14 @@ export class Playground extends HTMLElement {
     if (!this.current.state.pages.some((p) => p.id === this.selected)) this.selected = this.current.state.root;
     this.drawTree();
     this.drawInside();
+    const p0 = this.id$('page0');
+    if (p0) {
+      p0.hidden = !this.f.root;
+      const root = this.current.state.root;
+      p0.textContent = `Page 0, the file header, says: the root is page ${root}.${this.lastRoot && this.lastRoot !== root ? ` It changed from page ${this.lastRoot}, so page 0 was written too.` : ''}`;
+      p0.classList.toggle('changed', !!this.lastRoot && this.lastRoot !== root);
+      this.lastRoot = root;
+    }
   }
 
   drawLog() {
@@ -406,7 +456,7 @@ export class Playground extends HTMLElement {
     this.id$('mapInfo').textContent = `${state.map.length} keys, in no order. Gone when ocky stops, then rebuilt from the log.`;
     this.$('.log').replaceChildren(
       li('', 'OCKY, version 1', 'at 0, 8 B'),
-      ...state.log.map((r, i) => li(`${focus.log === i ? 'hot' : ''} ${last.get(r.key) !== i ? 'old' : ''}`, `set ${r.key} ${r.value}`, `at ${r.offset}, ${r.length} B`)),
+      ...state.log.map((r, i) => li(`${focus.log === i ? 'hot' : ''} ${last.get(r.key) !== i ? 'old' : ''}`, r.op === 'del' ? `del ${r.key}` : `set ${r.key} ${r.value}`, `at ${r.offset}, ${r.length} B`)),
     );
     this.$('.map').replaceChildren(...state.map.map(([k, v]) => li(focus.map === k ? 'hot' : '', k, v)));
     for (const list of [this.$('.log'), this.$('.map')]) {
@@ -554,7 +604,7 @@ export class Playground extends HTMLElement {
     const a = this.now.get('p:' + from);
     const b = this.now.get('p:' + to);
     if (next) return `M${a.x + a.w + 1} ${a.y + 32}L${b.x - 3} ${b.y + 32}`;
-    const x = a.x + 10 + ((a.w - 20) * i) / of;
+    const x = a.x + 10 + (a.w - 20) * (of ? i / of : 0.5); // a root with no signposts left has one child
     const y = a.y + a.h;
     const tx = b.x + b.w / 2;
     const ty = b.y - 4;
