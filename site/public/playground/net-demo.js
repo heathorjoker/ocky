@@ -40,7 +40,11 @@ const html = `
     </div>
     ${client(1)}
   </div>
-  <div class="bar foot"><button type="button" data-do="reset">Start over</button></div>
+  <div class="bar foot">
+    <button type="button" data-do="stop" data-id="stopBtn">Ctrl-C on the server</button>
+    <button type="button" data-do="serve" data-id="serveBtn">Start the server again</button>
+    <button type="button" data-do="reset">Start over</button>
+  </div>
 </div>`;
 
 const more = `
@@ -94,9 +98,10 @@ class NetDemo extends Player {
   connectedCallback() {
     if (this.shadowRoot) return;
     this.setup(html, more);
-    const s = Math.min(4, Math.max(1, this.stepNo));
+    const s = Math.min(5, Math.max(1, this.stepNo));
     this.f = features(s);
-    this.chips = CHIPS[s];
+    this.chips = CHIPS[Math.min(4, s)];
+    this.id$('stopBtn').hidden = this.id$('serveBtn').hidden = !this.f.stop;
     const n = this.f.two ? 2 : 1;
     this.id$('net').classList.add(n === 2 ? 'n2' : 'n1');
     for (let i = 0; i < 2; i++) {
@@ -117,12 +122,13 @@ class NetDemo extends Player {
   }
 
   reset() {
-    this.model = new Net(Math.min(4, this.stepNo));
+    this.model = new Net(Math.min(5, this.stepNo));
     const s = this.stepNo;
     this.model.snap(s <= 1 ? 'One server owns the database files. anna is connected with nc, a tool that sends what you type and shows what comes back. Send a line and read the answer on the wire.'
       : s === 2 ? 'Every answer is lines with a sign in front: . output, ! an error, and an end line, $ or $* or $bye. Try a transaction, a mistake, and the value with a line break.'
         : s === 3 ? 'Two clients, one server. anna opens a transaction; ben reads, then tries to write. Then let anna lose her connection.'
-          : 'Both clients now run ocky -connect: the same shell as before, with ocky*> and the ^, but the work happens on the server.');
+          : s === 4 ? 'Both clients now run ocky -connect: the same shell as before, with ocky*> and the ^, but the work happens on the server.'
+            : 'ben sets a value (committed at once), then anna opens a transaction. Then press Ctrl-C on the server and watch it stop in order.');
     this.start(this.model.steps, false);
   }
 
@@ -133,6 +139,8 @@ class NetDemo extends Player {
     this.start(this.model.send(i, line));
   }
   connect(b) { this.finish(); this.start(this.model.connect(+b.dataset.i)); }
+  stop() { this.finish(); this.start(this.model.stop()); }
+  serve() { this.finish(); this.start(this.model.start()); }
   vanish(b) { this.finish(); this.start(this.model.vanish(+b.dataset.i)); }
   tricky(b) { this.finish(); this.start(this.model.tricky(+b.dataset.i)); }
 
@@ -165,6 +173,9 @@ class NetDemo extends Player {
     if (focus.up) this.lastWire = state.clients.map((c) => c.wire.length - 1);
 
     this.id$('server').classList.toggle('hot', !!focus.server);
+    this.id$('stopBtn').disabled = !state.up;
+    this.id$('serveBtn').disabled = state.up;
+    this.id$('server').querySelector('h3 small').textContent = state.up ? 'owns the files, listening on port 7070' : 'stopped';
     this.id$('sess').replaceChildren(...(state.clients.some((c) => c.on) ? state.clients.filter((c) => c.on).map((c) => {
       const li = make('li', c.waiting ? 'wait' : '', `goroutine for ${c.name} (${c.addr})`);
       li.append(make('small', '', c.waiting ? 'waiting for the writer lock' : c.tx ? `transaction open: ${c.tx.length ? c.tx.map(([k, v]) => (v === null ? `del ${k}` : `${k}=${v}`)).join(', ') : '(no changes yet)'}` : 'no transaction'));

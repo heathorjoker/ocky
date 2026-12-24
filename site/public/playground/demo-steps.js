@@ -233,8 +233,9 @@ export const BRICKS = [
       { title: 'The client: ocky -connect', anchor: 'step-4-the-client-and-two-new-ways-to-start-ocky', demo: netDemo,
         adds: 'ocky -serve :7070 starts a server; ocky -connect host:7070 gives the same shell as before, with ocky*> and the ^, but the work happens on the server.',
         try: ["anna: set city 'new york'; begin; set x 1, then exit. Read the server log."] },
-      { title: 'Shutting down cleanly', planned: true,
-        adds: 'Stopping the server without losing anything, and tests with many clients at once.' },
+      { title: 'Shutting down cleanly', anchor: 'step-5-shutting-down-cleanly-and-many-clients-at-once', demo: netDemo,
+        adds: 'Ctrl-C stops accepting clients, closes every connection (open transactions roll back), waits for the goroutines, and closes the database with a checkpoint. A test with 20 clients keeps every total exact.',
+        try: ['ben: set ben 80. anna: begin; set anna 70. Then Ctrl-C on the server, start it again, and connect.'] },
     ],
   },
 ];

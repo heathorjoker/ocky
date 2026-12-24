@@ -12,7 +12,7 @@
 import { Session, QueryError, parse, text } from './query-model.js';
 
 export function features(step) {
-  return { escape: step >= 2, two: step >= 3, shell: step >= 4 };
+  return { escape: step >= 2, two: step >= 3, shell: step >= 4, stop: step >= 5 };
 }
 
 // The bytes of an answer, as server/protocol.go WriteAnswer writes them.
@@ -51,6 +51,7 @@ export class Net {
     this.f = features(step);
     this.db = new Map([['anna', '100'], ['ben', '50']]);
     this.lock = null; // index of the client holding the writer lock
+    this.up = true; // the server is running
     this.port = 56050;
     this.log = [];
     this.clients = NAMES.slice(0, this.f.two ? 2 : 1).map((name) => ({ name, sess: null, con: [], wire: [], pending: null, addr: '' }));
@@ -63,7 +64,7 @@ export class Net {
     this.steps.push({
       text, focus, quick,
       state: {
-        db: [...this.db], lock: this.lock, log: [...this.log],
+        db: [...this.db], lock: this.lock, log: [...this.log], up: this.up,
         clients: this.clients.map((c) => ({
           name: c.name, on: !!c.sess, addr: c.addr, tx: c.sess?.tx ? [...c.sess.tx] : null,
           waiting: !!c.pending, con: c.con.map((l) => ({ ...l })), wire: c.wire.map((l) => ({ ...l })),
@@ -76,6 +77,7 @@ export class Net {
     if (!quiet) this.steps = [];
     const c = this.clients[i];
     if (c.sess) { this.snap(`${c.name} is connected already.`); return this.steps; }
+    if (!this.up) { c.con.push({ e: 'cannot connect: connection refused' }); this.snap('Nobody is listening on port 7070: the server is stopped. Start it again first.', { client: i }); return this.steps; }
     c.sess = new Session();
     c.sess.db = this.db; // one database, shared; each session has its own transaction
     c.addr = `127.0.0.1:${++this.port}`;
@@ -192,6 +194,39 @@ export class Net {
       ? `${c.name}'s connection is gone with a transaction open. The goroutine notices, rolls the transaction back and lets go of the writer lock. Otherwise every other writer would wait forever.`
       : `${c.name}'s connection is closed. Its goroutine ends.`, { client: i, server: true });
     this.wake();
+  }
+
+  // Ctrl-C on the server (step 5), in the order of server.go's Shutdown.
+  stop() {
+    this.steps = [];
+    if (!this.up) { this.snap('The server is already stopped.'); return this.steps; }
+    this.up = false;
+    this.log.push('ocky: stopping: closing connections, rolling back open transactions');
+    this.snap('Ctrl-C on the server. First it stops accepting new clients.', { server: true }, 1600);
+    this.clients.forEach((c, i) => {
+      if (!c.sess) return;
+      const open = !!c.sess.tx;
+      if (c.pending) c.pending = null;
+      c.sess.tx = null;
+      if (this.lock === i) this.lock = null;
+      c.sess = null;
+      this.log.push(`ocky: ${c.addr} ${open ? 'left with an open transaction: rolled back' : 'disconnected'}`);
+      c.con.push({ e: open ? 'the server closed the connection; an open transaction was rolled back' : 'the server closed the connection' });
+      this.snap(`It closes ${c.name}'s connection${open ? ': her open transaction rolls back, exactly as if she had left' : ''}.`, { client: i, server: true }, 1700);
+    });
+    this.snap('It waits until every client\'s goroutine has ended. A commit that was already running would finish first, so nobody gets OK for a change that was not saved.', { server: true }, 2000);
+    this.log.push('ocky: stopped; the database is closed with a checkpoint');
+    this.snap('Last, it closes the database with a checkpoint. The next start needs no repair: the committed changes are there, the uncommitted ones are not.', { server: true });
+    return this.steps;
+  }
+
+  start() {
+    this.steps = [];
+    if (this.up) { this.snap('The server is running.'); return this.steps; }
+    this.up = true;
+    this.log.push('ocky: serving on [::]:7070');
+    this.snap(`The server starts again, with no repair needed. The data: ${[...this.db].map(([k, v]) => `${k} = ${v}`).join(', ')}. Press Connect for each client.`, { server: true });
+    return this.steps;
   }
 
   vanish(i) {
