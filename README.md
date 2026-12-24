@@ -10,8 +10,10 @@ interactive playgrounds. The same notes as plain Markdown are in [docs/](docs/RE
 ## Run
 
 ```sh
-go run ./cmd/ocky              # uses ./ocky-tree.db
-go run ./cmd/ocky -db my.db    # or pick a file
+go run ./cmd/ocky                          # uses ./ocky-tree.db
+go run ./cmd/ocky -db my.db                # or pick a file
+go run ./cmd/ocky -serve :7070             # let clients in over TCP
+go run ./cmd/ocky -connect localhost:7070  # a shell on that server
 ```
 
 ```
@@ -53,6 +55,7 @@ command reads only the pages it needs.
 - `wal/`: the write-ahead log, repair at start, and checkpoints.
 - `pool/`: the buffer pool, 256 pages kept in RAM.
 - `query/`: the query language: lexer, parser and executor.
+- `server/`: the TCP server, its text protocol, and the client.
 - `store/`: `TreeStore` puts a lock around the tree and sends every change
   through the log.
 
@@ -121,4 +124,4 @@ go test -race ./...
 - [x] 7. Buffer pool
 - [x] 8. Transactions
 - [x] 9. Query language
-- [ ] 10. TCP client/server
+- [x] 10. TCP client/server

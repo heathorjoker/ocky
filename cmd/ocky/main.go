@@ -33,7 +33,9 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/heathorjoker/ocky/pager"
@@ -112,10 +114,21 @@ func serveDB(db *store.TreeStore, addr string) {
 	}
 	s := server.New(db)
 	s.Log = log.New(os.Stderr, "ocky: ", log.LstdFlags)
-	s.Log.Printf("serving on %s", ln.Addr())
+	s.Log.Printf("serving on %s; Ctrl-C stops", ln.Addr())
+
+	// Ctrl-C or a kill: stop cleanly instead of dying in the middle.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-stop
+		s.Log.Printf("stopping: closing connections, rolling back open transactions")
+		s.Shutdown()
+	}()
 	if err := s.Serve(ln); err != nil {
 		fail(err)
 	}
+	s.Shutdown() // waits for the connections, if Serve ended by itself
+	s.Log.Printf("stopped; the database is closed with a checkpoint")
 }
 
 // asker answers one line of the query language: a local session, or a
@@ -143,6 +156,9 @@ func runShell(db asker, name string) {
 			return // EOF (Ctrl-D)
 		}
 		quit, err := sh.run(in.Text())
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			fail(errors.New("the server closed the connection; an open transaction was rolled back"))
+		}
 		if err != nil {
 			fail(err)
 		}

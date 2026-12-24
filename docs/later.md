@@ -93,3 +93,16 @@ start makes a new, empty database file and copies the old log into it, so
 old pages come back into a database where they do not belong. SQLite has the
 same weakness. A fix: write the log's random id into page 0 at every
 checkpoint, and refuse a log whose id does not match. (Brick 6, step 7)
+
+## A real server
+
+Brick 10's server trusts everyone who can reach its port. Before it faces a
+real network it would need:
+
+- **passwords** (or keys), checked when a client connects;
+- **encryption** (TLS), so nobody on the way can read or change the traffic;
+- **a time limit for idle transactions**: a client that runs `begin` and then
+  does nothing blocks every writer until it disconnects;
+- **a limit on clients**, so a flood of connections cannot use up the server.
+
+Postgres has all four; its `idle_in_transaction_session_timeout` is the third.

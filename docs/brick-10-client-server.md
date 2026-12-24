@@ -1,6 +1,6 @@
 # Brick 10: Client and server over TCP
 
-**Branch:** `Brick10` · **Code:** `server/`, `cmd/ocky/main.go` · **Status:** in progress
+**Branch:** `Brick10` · **Code:** `server/`, `cmd/ocky/main.go` · **Status:** done ✅
 
 ## The problem
 
@@ -60,7 +60,7 @@ server → client:   .OK
 2. The protocol in code: writing and reading answers ✅
 3. The server: one goroutine and one session per connection ✅
 4. The client: `ocky -connect host:7070`, and `ocky -serve :7070` ✅
-5. Shutting down cleanly, and tests with many clients at once
+5. Shutting down cleanly, and tests with many clients at once ✅
 
 ## Step 2: the protocol in code
 
@@ -188,6 +188,55 @@ The first program that used the network crashed at once with
 and the linker of Go 1.22.2 leaves it out when the network is used. Go 1.23
 fixed it. `go.mod` now says `toolchain go1.23.10`, and the `go` command picks
 that version by itself. The language stays at 1.22.
+
+## Step 5: shutting down cleanly, and many clients at once
+
+### Ctrl-C on the server
+
+Before, Ctrl-C killed the server on the spot. Thanks to the log nothing was
+lost, but the next start had to repair. Now the server stops in order:
+
+```mermaid
+flowchart LR
+  A["Ctrl-C"] --> B["stop accepting<br/>new clients"]
+  B --> C["close every connection:<br/>open transactions roll back"]
+  C --> D["wait for every<br/>client's goroutine"]
+  D --> E["close the database:<br/>last checkpoint"]
+```
+
+```
+ocky: stopping: closing connections, rolling back open transactions
+ocky: 127.0.0.1:56153 left with an open transaction: rolled back
+ocky: stopped; the database is closed with a checkpoint
+```
+
+A commit that is already running finishes before its connection closes. So no
+client ever gets `OK` for a change that was not saved, and no client gets an
+error for a change that was.
+
+The client then says: `the server closed the connection; an open transaction
+was rolled back`.
+
+### Twenty clients at once
+
+`TestManyClients` connects 20 clients over real TCP connections:
+
+- 15 move money between 10 accounts, each transfer a transaction
+  (`begin; get; get`, then `set; set; commit`),
+- 5 keep reading all accounts with `scan` and adding them up.
+
+Every total every reader saw was exactly the starting total, and so was the
+final one. Brick 8's rules hold across the network: one writer at a time, and
+readers see whole transactions or nothing.
+
+`TestShutdown` stops the server while one client has a transaction open and
+another is waiting to write. After a restart, the committed change is there,
+the uncommitted ones are not, and no repair was needed.
+
+### What a real server would add
+
+See [later ideas](later.md#a-real-server): passwords, encryption, a time
+limit for idle transactions, and a limit on the number of clients.
 
 ## Choices
 
