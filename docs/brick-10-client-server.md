@@ -57,10 +57,43 @@ server → client:   .OK
 ## Plan
 
 1. What a client and a server are, and the protocol ✅
-2. The protocol in code: writing and reading answers
+2. The protocol in code: writing and reading answers ✅
 3. The server: one goroutine and one session per connection
 4. The client: `ocky -connect host:7070`, and `ocky -serve :7070`
 5. Shutting down cleanly, and tests with many clients at once
+
+## Step 2: the protocol in code
+
+Two functions, one for each side:
+
+| Function | Used by | Does |
+|---|---|---|
+| `WriteAnswer` | server | output lines, then an error if any, then the end line |
+| `ReadAnswer` | client | reads lines until the end line, and gives back the same answer |
+
+An example of what travels over the wire after
+`begin; set a hello world`:
+
+```
+.OK              ← begin
+!12 unexpected "world" after SET; use quotes …
+$*               ← end; a transaction is open
+```
+
+Wait: `begin` ran although the line had a mistake? No. The parser checks the
+whole line first, so nothing ran, and the `.OK` above would not be sent. The
+real answer is only the `!` line and `$`. (The point of the example is the
+format.)
+
+### Things that could go wrong on a network
+
+| Problem | What happens |
+|---|---|
+| a value contains a line break | it is sent as two output lines |
+| a value starts with `.`, `!` or `$` | no problem: the sign is always added in front, so `..x` means the text `.x` |
+| the other side sends nonsense | `ErrProtocol`, and the connection is closed |
+| the other side sends one endless line | refused after 1 MB, so nobody can fill the server's RAM |
+| the connection breaks in the middle | the reader notices the answer never ended |
 
 ## Choices
 
