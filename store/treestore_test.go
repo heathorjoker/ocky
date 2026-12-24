@@ -111,17 +111,7 @@ func TestTreeStoreCrash(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	crashed := filepath.Join(dir, "crashed.db")
-	for _, ext := range []string{"", "-wal"} {
-		raw, err := os.ReadFile(path + ext)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(crashed+ext, raw, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c := openTree(t, crashed)
+	c := openTree(t, crashCopy(t, path))
 	if !c.Repair().Needed() {
 		t.Fatal("no repair after a crash")
 	}
@@ -169,4 +159,21 @@ func TestTreeStoreConcurrent(t *testing.T) {
 	if n, err := s.Count(); err != nil || n != 200 {
 		t.Fatalf("Count = %d, %v; want 200", n, err)
 	}
+}
+
+// crashCopy copies a database and its log while they are open, as a crash
+// would leave them.
+func crashCopy(t *testing.T, path string) string {
+	t.Helper()
+	to := filepath.Join(t.TempDir(), "crashed.db")
+	for _, ext := range []string{"", "-wal"} {
+		raw, err := os.ReadFile(path + ext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to+ext, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return to
 }

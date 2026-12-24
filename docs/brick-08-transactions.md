@@ -52,10 +52,49 @@ flowchart LR
 ## Plan
 
 1. What a transaction is ✅
-2. Begin, commit, rollback: one basket for the whole transaction, one ✓
+2. Begin, commit, rollback: one basket for the whole transaction, one ✓ ✅
 3. Isolation: one writer at a time, and readers see only committed data
 4. Shell commands `begin`, `commit`, `rollback`
 5. Crash tests: half a transaction never shows; and one fsync for many changes
+
+## Step 2: begin, commit, rollback
+
+A transaction (`Tx`) is a basket that stays open:
+
+| Call | What happens |
+|---|---|
+| `Begin` | a new, empty basket; other writers wait |
+| `Set`, `Delete` | pages change, **in the basket only** |
+| `Get`, `Scan` inside it | read through the basket, so the transaction sees its own changes |
+| `Commit` | all pages of the basket, one ✓, **one fsync** |
+| `Rollback` | the basket is thrown away; nothing ever reached the disk |
+
+A single `set` in the shell is now simply a transaction with one change.
+
+### Errors inside a transaction
+
+| Error | The transaction… |
+|---|---|
+| key not found (`del`) | goes on: nothing was changed |
+| record too large | goes on: refused before anything was changed |
+| anything else, such as a read error halfway through a split | is **failed**: only `rollback` works, since the basket may hold half a change |
+
+Postgres behaves the same way: after an error in a transaction, it answers
+"current transaction is aborted" until you roll back.
+
+### For now: everyone waits
+
+In this step a transaction holds the whole database while it runs. Other
+writers **and readers** wait until it commits or rolls back. Correct, but a
+slow transaction blocks everybody. Step 3 lets readers through.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestTxRollback` | 200 records that split pages, then a rollback: as if nothing happened |
+| `TestTxCrash` | files copied in the middle of a transaction: none of it; copied after commit: all of it |
+| `TestTxErrors` | "not found" and "too large" don't end the transaction |
 
 ## Choices
 

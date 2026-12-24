@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/heathorjoker/ocky/btree"
+	"github.com/heathorjoker/ocky/pager"
 	"github.com/heathorjoker/ocky/pool"
 	"github.com/heathorjoker/ocky/wal"
 )
@@ -21,11 +22,20 @@ import (
 // It is safe to use from many goroutines at once, as long as only one
 // process has the files open.
 type TreeStore struct {
-	mu     sync.RWMutex
-	db     *wal.DB
-	basket *wal.Basket // empty between changes
-	tree   *btree.Tree
+	mu   sync.RWMutex
+	db   *wal.DB
+	tree *btree.Tree // on the committed state; for reads outside transactions
 }
+
+// readOnly lets a tree read the committed state. It never needs to write: a
+// tree that already exists does not write when it is opened or read.
+type readOnly struct{ *wal.View }
+
+func (readOnly) WritePage(pager.PageID, []byte) error { return errReadOnly }
+func (readOnly) Allocate() (pager.PageID, error)      { return 0, errReadOnly }
+func (readOnly) SetRoot(pager.PageID) error           { return errReadOnly }
+
+var errReadOnly = errors.New("read-only view of the database")
 
 // OpenTree opens the database at path, and its log at path + "-wal",
 // creating them if needed. If ocky was not closed properly, it repairs the
@@ -35,10 +45,15 @@ func OpenTree(path string) (*TreeStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &TreeStore{db: db, basket: wal.NewBasket(db.View)}
-	s.tree, err = btree.Open(s.basket)
+	s := &TreeStore{db: db}
+	if db.View.Root() == 0 { // a new database gets its first, empty leaf
+		b := wal.NewBasket(db.View)
+		if _, err = btree.Open(b); err == nil {
+			err = db.View.Commit(b)
+		}
+	}
 	if err == nil {
-		err = db.View.Commit(s.basket) // a new database just got its first leaf
+		s.tree, err = btree.Open(readOnly{db.View})
 	}
 	if err != nil {
 		db.Close()
@@ -58,30 +73,28 @@ func (s *TreeStore) Close() error {
 	return s.db.Close()
 }
 
-// Set stores value under key, replacing any previous value.
+// Set stores value under key, replacing any previous value. It is a
+// transaction of its own.
 func (s *TreeStore) Set(key, value string) error {
-	return s.change(func() error { return s.tree.Put([]byte(key), []byte(value)) })
+	return s.alone(func(tx *Tx) error { return tx.Set(key, value) })
 }
 
 // Delete removes key, or returns ErrNotFound if it was not there.
 func (s *TreeStore) Delete(key string) error {
-	return s.change(func() error { return s.tree.Delete([]byte(key)) })
+	return s.alone(func(tx *Tx) error { return tx.Delete(key) })
 }
 
-// change runs one change to the tree. Its pages collect in the basket and go
-// to the log together. If anything fails, the basket is thrown away and the
-// change never happened.
-func (s *TreeStore) change(do func() error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := do(); err != nil {
-		s.basket.Discard()
-		if errors.Is(err, btree.ErrNotFound) {
-			return ErrNotFound
-		}
+// alone runs one change as a transaction of its own.
+func (s *TreeStore) alone(do func(*Tx) error) error {
+	tx, err := s.Begin()
+	if err != nil {
 		return err
 	}
-	return s.db.View.Commit(s.basket)
+	if err := do(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // CheckpointErr returns why the last automatic checkpoint failed, or nil.
@@ -95,11 +108,15 @@ func (s *TreeStore) CheckpointErr() error {
 // PoolStats returns what the buffer pool did so far.
 func (s *TreeStore) PoolStats() pool.Stats { return s.db.View.PoolStats() }
 
-// Get returns the value stored under key, or ErrNotFound.
+// Get returns the committed value stored under key, or ErrNotFound.
 func (s *TreeStore) Get(key string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	v, err := s.tree.Get([]byte(key))
+	return get(s.tree, key)
+}
+
+func get(tree *btree.Tree, key string) (string, error) {
+	v, err := tree.Get([]byte(key))
 	if errors.Is(err, btree.ErrNotFound) {
 		return "", ErrNotFound
 	}
@@ -112,11 +129,15 @@ func (s *TreeStore) Get(key string) (string, error) {
 func (s *TreeStore) Scan(from, to string, fn func(key, value string) bool) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return scan(s.tree, from, to, fn)
+}
+
+func scan(tree *btree.Tree, from, to string, fn func(key, value string) bool) error {
 	var end []byte // nil: no limit
 	if to != "" {
 		end = []byte(to)
 	}
-	return s.tree.Scan([]byte(from), end, func(key, value []byte) bool {
+	return tree.Scan([]byte(from), end, func(key, value []byte) bool {
 		return fn(string(key), string(value))
 	})
 }
