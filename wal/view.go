@@ -102,7 +102,9 @@ func (v *View) Commit(b *Basket) error {
 		return err
 	}
 	for _, id := range b.Changed() {
-		v.pool.Drop(id) // the pool's copy is old now
+		// The new version goes straight into the pool, replacing the old
+		// one: pages just changed are likely to be read again soon.
+		v.pool.Put(id, b.pages[id])
 	}
 	v.add(copies, b.NumPages())
 	v.root = b.Root()

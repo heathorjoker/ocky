@@ -201,3 +201,22 @@ func TestDamagedCopyIsAnError(t *testing.T) {
 		t.Fatalf("error = %v, want ErrDamaged", err)
 	}
 }
+
+// TestPoolKeepsCommittedPages reads right after a commit. The changed pages
+// are in the buffer pool, so the log is not read at all.
+func TestPoolKeepsCommittedPages(t *testing.T) {
+	db := openDB(t, filepath.Join(t.TempDir(), "pool.db"))
+	for n := range 40 {
+		put(t, db.tree, fmt.Sprint("key", n), fmt.Sprintf("%0300d", n))
+		db.commit(t)
+	}
+	db.disk.reads = 0
+	put(t, db.tree, "key7", "changed")
+	db.commit(t)
+	if got, err := db.tree.Get([]byte("key7")); err != nil || string(got) != "changed" {
+		t.Fatalf("key7 = %q, %v", got, err)
+	}
+	if db.disk.reads != 0 {
+		t.Fatalf("%d reads of the log; the pool should have had every page", db.disk.reads)
+	}
+}

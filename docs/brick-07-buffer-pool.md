@@ -64,7 +64,7 @@ leave.
 3. Making room: when all slots are full, the **clock** algorithm picks a page
    that was not used recently ✅
 4. Changed pages go into the pool at commit, so reading them right after a
-   `set` does not need the log
+   `set` does not need the log ✅
 5. Counting hits and misses, and a `stats` command in the shell
 
 ## Step 2: page slots and a page table
@@ -142,6 +142,39 @@ and keeps the pages that matter.
 |---|---|
 | `TestSecondChance` | three slots, followed by hand: the marked page survives |
 | `TestHotPageStays` | 500 pages pass through 8 slots; the one page read in between never leaves |
+
+## Step 4: changed pages go into the pool at commit
+
+Step 2 dropped every changed page from the pool at commit, to be safe. But a
+page that was just changed is very likely to be read again soon: the next `get`
+of the same key, or the next `set` in the same leaf. Dropping it meant reading
+it back from the log at once.
+
+Now the new version goes **straight into the pool**, replacing the old one:
+
+```mermaid
+sequenceDiagram
+  participant B as basket
+  participant L as log
+  participant P as buffer pool
+  B->>L: pages + ✓, fsync
+  L-->>B: safe
+  B->>P: new versions of the same pages
+  Note over P: the next read finds them here
+```
+
+The order matters: the pool gets the new pages only **after** the fsync. If the
+commit fails, the pool keeps the old versions, which is still the committed
+state.
+
+This is the moment ocky's design meets the Postgres picture from brick 6: reads
+of recently changed pages come from RAM, and the log is read only for pages
+that left the pool before the checkpoint, and after a crash.
+
+### Test worth reading
+
+`TestPoolKeepsCommittedPages` changes a key and reads it back: **zero** reads
+of the log.
 
 ## Choices
 

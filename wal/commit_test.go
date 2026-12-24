@@ -21,6 +21,7 @@ type badDisk struct {
 	writesLeft int // -1: no limit
 	syncErr    error
 	calls      []string
+	reads      int
 }
 
 var errFull = errors.New("disk full")
@@ -33,6 +34,11 @@ func (d *badDisk) WriteAt(p []byte, off int64) (int, error) {
 	d.writesLeft--
 	d.calls = append(d.calls, "write")
 	return d.file.WriteAt(p, off)
+}
+
+func (d *badDisk) ReadAt(p []byte, off int64) (int, error) {
+	d.reads++
+	return d.file.ReadAt(p, off)
 }
 
 func (d *badDisk) Truncate(size int64) error {
