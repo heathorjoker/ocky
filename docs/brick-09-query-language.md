@@ -59,7 +59,7 @@ STATS | HELP | EXIT
 
 1. What a query language is, and the three stages ✅
 2. The lexer: words, quoted strings and `;`, each with its position ✅
-3. The parser: statements out of tokens, with errors that say where
+3. The parser: statements out of tokens, with errors that say where ✅
 4. The executor: runs statements on the database, in or outside a
    transaction, and returns results instead of printing them
 5. The shell uses all three, and points at mistakes with `^`
@@ -104,6 +104,49 @@ The only mistake the lexer itself can find is a quote that never closes:
 set a 'oops
       ^ this ' is never closed
 ```
+
+## Step 3: the parser
+
+The parser takes tokens from the front, one grammar rule at a time. Written as
+rules, the whole language is short:
+
+```
+statements := statement { ";" statement }
+statement  := SET text text
+            | GET text | DEL text
+            | KEYS range | SCAN range | COUNT range
+            | BEGIN | COMMIT | ROLLBACK | STATS | HELP | EXIT
+range      := { FROM text | TO text | LIMIT number }
+text       := word | string
+```
+
+Each rule becomes one small function that calls the others: `statement`
+calls `text` twice for `SET`, `rangeClauses` for `KEYS`. This is called
+**recursive descent**, and SQLite's and Go's own parsers work the same way.
+
+The result is a list of **statements**, plain data with no text left:
+
+```
+"SET 'my key' 'hello world'; GET 'my key'"
+        ↓
+[ Set{Key: "my key", Value: "hello world"},  Get{Key: "my key"} ]
+```
+
+### Errors that say where
+
+Every token knows its column, so every error can point at it:
+
+| Input | Error |
+|---|---|
+| `sett a 1` | at column 1: unknown command "sett" |
+| `set a` | at column 6: expected a value after the key |
+| `set a hello world` | at column 13: unexpected "world" after SET; use quotes for text with spaces |
+| `keys from a from b` | at column 13: FROM is given twice |
+| `keys limit 0` | at column 12: expected a whole number above 0 after LIMIT |
+
+The `FROM`, `TO` and `LIMIT` clauses can come in any order, but each only once.
+Keywords are recognised only where they can stand, so `GET from` simply looks
+up the key `from`.
 
 ## Choices
 
