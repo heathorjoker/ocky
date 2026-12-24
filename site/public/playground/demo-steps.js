@@ -170,8 +170,9 @@ export const BRICKS = [
       { title: 'Changed pages go into the pool', anchor: 'step-4-changed-pages-go-into-the-pool-at-commit', demo: poolDemo,
         adds: 'At commit, after the fsync, the new version of each changed page goes straight into the pool, so reading it right after a set needs no disk.',
         try: ['Set c, then get c: zero disk reads.'] },
-      { title: 'Hits, misses and stats', planned: true,
-        adds: 'Counts of hits and misses, and a stats command in the shell.' },
+      { title: 'Hits, misses and stats', anchor: 'step-5-counting-and-a-stats-command', demo: poolDemo,
+        adds: 'The pool counts hits, misses and evictions, and the stats command shows them. In ocky\'s benchmark a get takes 3.5 µs with the pool and 8.0 µs without.',
+        try: ['Run 10 random gets a few times, then stats.', 'Choose 3 slots and compare the share of reads from RAM.'] },
     ],
   },
   {

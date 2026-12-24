@@ -47,6 +47,7 @@ export class Pool {
     this.hand = 0;
     this.hits = 0;
     this.misses = 0;
+    this.evictions = 0;
     this.disk = 0; // reads from the log or the database file
     this.version = Object.fromEntries(Object.keys(TREE).map((id) => [id, 1]));
     this.console = [];
@@ -58,7 +59,7 @@ export class Pool {
       text, focus, quick,
       state: {
         slots: this.slots.map((s) => s && { ...s }), table: [...this.table], hand: this.hand,
-        hits: this.hits, misses: this.misses, disk: this.disk, version: { ...this.version },
+        hits: this.hits, misses: this.misses, evictions: this.evictions, disk: this.disk, version: { ...this.version },
         console: this.console.map((c) => ({ ...c })),
       },
     });
@@ -119,6 +120,7 @@ export class Pool {
       this.table.delete(s.page);
       this.slots[at] = null;
       this.free.push(at);
+      this.evictions++;
       this.snap(`The hand is at slot ${at}: page ${s.page} is not marked, so it was not used since the hand last came by. It leaves the pool. Nothing needs writing: the log already has it.`, { slot: at, evict: s.page, hand: at }, quick ?? 1700);
       return at;
     }
@@ -190,7 +192,8 @@ export class Pool {
   stats() {
     this.begin('stats');
     const total = this.hits + this.misses;
-    this.answer(`hits ${this.hits}, misses ${this.misses}${total ? `, hit rate ${Math.round((this.hits / total) * 100)}%` : ''}, pool ${this.table.size}/${this.size} pages`);
+    // the same three lines as the real shell
+    this.answer(`buffer pool: ${this.table.size} of ${this.size} pages in use\nreads: ${this.hits} from RAM, ${this.misses} from disk (${total ? ((this.hits / total) * 100).toFixed(1) : '0.0'}% from RAM)\npages that left to make room: ${this.evictions}`);
     this.snap(`stats shows how often the pool helped. A high hit rate means most reads never touch the disk.`);
     return this.steps;
   }

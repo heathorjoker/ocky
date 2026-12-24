@@ -60,7 +60,7 @@ h4 { margin: 0.8rem 0 0.3rem; font-size: 0.9rem; color: var(--strong); }
 .console { list-style: none; margin: 0 1rem 1rem; padding: 0.6rem 0.8rem; height: 11rem; overflow: auto; background: #111827; color: #e5e7eb; border-radius: 10px;
   font: 0.8rem/1.55 var(--sl-font-mono, monospace), monospace; }
 .console li::before { content: 'ocky> '; color: #94a3b8; }
-.console b { display: block; font-weight: 400; color: #86efac; }
+.console b { display: block; font-weight: 400; color: #86efac; white-space: pre-wrap; }
 .tree { display: grid; gap: 0.6rem; justify-items: center; }
 .row { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: center; }
 .pg { min-width: 4.4rem; padding: 0.3rem 0.5rem; border-radius: 8px; border: 2px solid #475569; text-align: center; font-size: 0.8rem; line-height: 1.3; color: #1f2937; background: #dcfce7; }
@@ -188,7 +188,7 @@ class PoolDemo extends Player {
       const table = [...state.table].sort((a, b) => a[0] - b[0]);
       this.$('.table').replaceChildren(...(table.length ? table.map(([p, s]) => make('li', focus.page === +p ? 'hot' : '', `page ${p} → slot ${s}`)) : [make('li', '', '(empty)')]));
       const total = state.hits + state.misses;
-      this.$('.counts').textContent = `hits ${state.hits} · misses ${state.misses}${total ? ` · hit rate ${Math.round((state.hits / total) * 100)}%` : ''}`;
+      this.$('.counts').textContent = `hits ${state.hits} · misses ${state.misses} · evictions ${state.evictions}${total ? ` · ${Math.round((state.hits / total) * 100)}% from RAM` : ''}`;
     }
     const disk = this.id$('disk');
     disk.classList.toggle('busy', !!focus.disk);
