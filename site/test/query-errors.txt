@@ -1,0 +1,16 @@
+ERR 0 unknown command "sett"; type HELP
+ERR 5 expected a value after the key; use quotes for text with spaces, found end of input
+ERR 12 unexpected "world" after SET; use quotes for text with spaces, or ; between statements
+ERR 12 FROM is given twice
+ERR 11 expected a whole number above 0 after LIMIT, found "0"
+ERR 6 this ' is never closed
+ERR 6 unexpected "limit" after COUNT; use quotes for text with spaces, or ; between statements
+ERR 5 expected a key after SET, found end of input
+ERR 3 expected a key after DEL, found end of input
+ERR 11 expected a whole number above 0 after LIMIT, found "x"
+ERR 11 expected a whole number above 0 after LIMIT, found "2.5"
+ERR 0 unknown command "limit"; type HELP
+ERR 0 expected a command, found the string "x"
+ERR 11 expected a whole number above 0 after LIMIT, found "-1"
+ERR 9 unexpected "c" after SET; use quotes for text with spaces, or ; between statements
+ERR 6 unexpected "b" after GET; use quotes for text with spaces, or ; between statements

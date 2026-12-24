@@ -13,6 +13,7 @@ const tree = ['ocky-btree-playground', 'btree-playground.js'];
 const wal = ['ocky-wal-playground', 'wal-playground.js'];
 const poolDemo = ['ocky-pool-demo', 'pool-demo.js'];
 const txDemo = ['ocky-tx-demo', 'tx-demo.js'];
+const queryDemo = ['ocky-query-demo', 'query-demo.js'];
 
 export const BRICKS = [
   {
@@ -197,13 +198,23 @@ export const BRICKS = [
     ],
   },
   {
-    n: 9, title: 'Query language', planned: true,
+    n: 9, title: 'Query language', notes: 'brick-09-query-language',
     steps: [
-      { title: 'The idea', planned: true, adds: 'Commands become a small language, read in three stages.' },
-      { title: 'Tokenizer', planned: true, adds: 'Text is cut into words and quoted strings.' },
-      { title: 'Parser', planned: true, adds: 'Words become statements: SET, GET, DEL, SCAN, COUNT, BEGIN, COMMIT, ROLLBACK.' },
-      { title: 'Executor', planned: true, adds: 'Statements are run against the store.' },
-      { title: 'The shell uses it', planned: true, adds: 'The shell speaks the language, and errors point at the exact position.' },
+      { title: 'Three stages', anchor: 'the-idea', demo: queryDemo,
+        adds: 'Every query goes through the same three stages: the lexer cuts text into tokens, the parser builds statements, the executor runs them.',
+        try: ["Run SET 'my key' 'hello world'; GET 'my key' and follow it through all three."] },
+      { title: 'The lexer', anchor: 'step-2-the-lexer', demo: queryDemo,
+        adds: 'Words, quoted strings, ; and end, each with the column where it starts. A doubled quote inside quotes stands for one.',
+        try: ["Try set a 'it''s'.", "Try set a 'oops: the only mistake a lexer can find.", 'GET set: the lexer calls both words "word".'] },
+      { title: 'The parser', anchor: 'step-3-the-parser', demo: queryDemo,
+        adds: 'Recursive descent turns tokens into statements, plain data. Every error points at the column of its token.',
+        try: ['Try each mistake in the list and watch where the parser stops.'] },
+      { title: 'The executor', anchor: 'step-4-the-executor', demo: queryDemo,
+        adds: 'A session runs statements and returns results as data. The whole line is parsed first; then it runs until the first statement that fails.',
+        try: ['set a 1; set b changes nothing: a mistake in the text.', 'begin; set a 1; begin runs two statements, then stops.'] },
+      { title: 'The shell speaks the language', anchor: 'step-5-the-shell-speaks-the-language', demo: queryDemo,
+        adds: 'The shell hands each line to a session and prints the results, with a ^ under a mistake. Its prompt is ocky*> inside a transaction.',
+        try: ['set greeting hello world, then with quotes.', 'begin; del alice; keys, then rollback.'] },
     ],
   },
   {
