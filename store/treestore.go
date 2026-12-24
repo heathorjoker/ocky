@@ -22,6 +22,13 @@ import (
 // It is safe to use from many goroutines at once, as long as only one
 // process has the files open.
 type TreeStore struct {
+	// writer is held by the one transaction that is running, from Begin to
+	// Commit or Rollback. Other writers wait for it; readers don't.
+	writer sync.Mutex
+
+	// mu protects the committed state. Readers share it. A commit takes it
+	// alone, only for the moment it takes to write the log and switch to the
+	// new state, so a reader sees all of a transaction or nothing.
 	mu   sync.RWMutex
 	db   *wal.DB
 	tree *btree.Tree // on the committed state; for reads outside transactions
@@ -68,6 +75,8 @@ func (s *TreeStore) Repair() wal.Repair { return s.db.Repair }
 // Close copies everything into the database file, empties the log and
 // closes both. The TreeStore must not be used afterwards.
 func (s *TreeStore) Close() error {
+	s.writer.Lock()
+	defer s.writer.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.db.Close()

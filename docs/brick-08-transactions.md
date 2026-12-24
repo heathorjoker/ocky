@@ -53,7 +53,7 @@ flowchart LR
 
 1. What a transaction is ✅
 2. Begin, commit, rollback: one basket for the whole transaction, one ✓ ✅
-3. Isolation: one writer at a time, and readers see only committed data
+3. Isolation: one writer at a time, and readers see only committed data ✅
 4. Shell commands `begin`, `commit`, `rollback`
 5. Crash tests: half a transaction never shows; and one fsync for many changes
 
@@ -85,8 +85,8 @@ Postgres behaves the same way: after an error in a transaction, it answers
 ### For now: everyone waits
 
 In this step a transaction holds the whole database while it runs. Other
-writers **and readers** wait until it commits or rolls back. Correct, but a
-slow transaction blocks everybody. Step 3 lets readers through.
+writers **and readers** wait until it commits or rolls back. Step 3 lets
+readers through.
 
 ### Tests worth reading
 
@@ -95,6 +95,47 @@ slow transaction blocks everybody. Step 3 lets readers through.
 | `TestTxRollback` | 200 records that split pages, then a rollback: as if nothing happened |
 | `TestTxCrash` | files copied in the middle of a transaction: none of it; copied after commit: all of it |
 | `TestTxErrors` | "not found" and "too large" don't end the transaction |
+
+## Step 3: isolation
+
+Now there are two locks with different jobs:
+
+| Lock | Held by | For how long | Who waits |
+|---|---|---|---|
+| **writer** | the running transaction | from `begin` to `commit`/`rollback` | other writers |
+| **committed state** | a commit, alone | only while writing the log and switching over | readers, for that moment |
+
+```
+writer A:  begin ─── set ─── set ─── commit ┐
+reader B:  get anna → 100 (old)   get anna → 70 (new)
+                                      ▲
+                          switch happens here, all at once
+```
+
+Readers never look into the basket. They read through a tree on the committed
+state, so they see the database as it was before the transaction, until the
+moment of the commit, and then all of it.
+
+### What isolation level is this?
+
+Databases name levels by what can go wrong. ocky's:
+
+| Problem | Can it happen? |
+|---|---|
+| seeing changes that were never committed ("dirty read") | no |
+| seeing half of a transaction | no |
+| two `get`s outside a transaction giving different answers, because a commit happened in between | yes |
+
+The last one is normal; inside a transaction it cannot happen, because only one
+writer runs. Postgres calls its default "read committed": the same as ocky's
+readers.
+
+### Tests worth reading
+
+| Test | Shows |
+|---|---|
+| `TestTxReadersDontWait` | a reader gets the old value at once while a transaction runs; a second writer waits |
+| `TestTxTransfers` | 150 transfers between 10 accounts while three readers keep adding them up: the total never changes |
 
 ## Choices
 

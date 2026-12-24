@@ -30,13 +30,14 @@ type Tx struct {
 }
 
 // Begin starts a transaction. Only one runs at a time; Begin waits until the
-// one before has ended.
+// one before has ended. Readers are not held up: until Commit, they see the
+// state before the transaction.
 func (s *TreeStore) Begin() (*Tx, error) {
-	s.mu.Lock()
+	s.writer.Lock()
 	b := wal.NewBasket(s.db.View)
 	tree, err := btree.Open(b)
 	if err != nil {
-		s.mu.Unlock()
+		s.writer.Unlock()
 		return nil, err
 	}
 	return &Tx{s: s, basket: b, tree: tree}, nil
@@ -106,6 +107,8 @@ func (tx *Tx) Commit() error {
 		return err
 	}
 	tx.done = true
+	defer tx.s.writer.Unlock()
+	tx.s.mu.Lock() // readers wait only for this moment
 	defer tx.s.mu.Unlock()
 	return tx.s.db.View.Commit(tx.basket)
 }
@@ -118,6 +121,6 @@ func (tx *Tx) Rollback() error {
 	}
 	tx.done = true
 	tx.basket.Discard()
-	tx.s.mu.Unlock()
+	tx.s.writer.Unlock()
 	return nil
 }

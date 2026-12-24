@@ -3,9 +3,13 @@ package store
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/heathorjoker/ocky/btree"
 )
@@ -123,5 +127,117 @@ func TestTxCrash(t *testing.T) {
 	wantValue(t, a, "anna", "70")
 	if n, _ := a.Count(); n != 301 {
 		t.Fatalf("crash after commit: %d keys, want 301", n)
+	}
+}
+
+// TestTxReadersDontWait reads while a transaction is open: the reader sees the
+// old value at once. A second writer has to wait for the commit.
+func TestTxReadersDontWait(t *testing.T) {
+	s := openTree(t, filepath.Join(t.TempDir(), "tx.db"))
+	if err := s.Set("anna", "100"); err != nil {
+		t.Fatal(err)
+	}
+	tx := begin(t, s)
+	txSet(t, tx, "anna", "70")
+
+	got := make(chan string)
+	go func() {
+		v, _ := s.Get("anna")
+		got <- v
+	}()
+	select {
+	case v := <-got:
+		if v != "100" {
+			t.Fatalf("reader saw %q during the transaction, want 100", v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the reader waited for the transaction")
+	}
+
+	written := make(chan error)
+	go func() { written <- s.Set("ben", "1") }()
+	select {
+	case <-written:
+		t.Fatal("a second writer did not wait")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	wantValue(t, s, "anna", "70")
+}
+
+// TestTxTransfers moves money between ten accounts in many transactions while
+// readers add up all accounts. The total must never change: a reader never
+// sees half a transfer.
+func TestTxTransfers(t *testing.T) {
+	s := openTree(t, filepath.Join(t.TempDir(), "tx.db"))
+	const accounts, start = 10, 100
+	for a := range accounts {
+		if err := s.Set(fmt.Sprint("acct", a), fmt.Sprint(start)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	sums := make(chan int, 100000)
+	for range 3 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				sum := 0
+				err := s.Scan("acct", "acct~", func(_, v string) bool {
+					n, _ := strconv.Atoi(v)
+					sum += n
+					return true
+				})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				sums <- sum
+			}
+		}()
+	}
+	rng := rand.New(rand.NewSource(3))
+	for range 150 {
+		from, to := fmt.Sprint("acct", rng.Intn(accounts)), fmt.Sprint("acct", rng.Intn(accounts))
+		tx := begin(t, s)
+		a, _ := tx.Get(from)
+		b, _ := tx.Get(to)
+		na, _ := strconv.Atoi(a)
+		nb, _ := strconv.Atoi(b)
+		amount := rng.Intn(10)
+		txSet(t, tx, from, fmt.Sprint(na-amount))
+		if from != to {
+			txSet(t, tx, to, fmt.Sprint(nb+amount))
+		} else {
+			txSet(t, tx, to, fmt.Sprint(na))
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	readers.Wait()
+	close(sums)
+	n := 0
+	for sum := range sums {
+		n++
+		if sum != accounts*start {
+			t.Fatalf("a reader saw a total of %d, want %d", sum, accounts*start)
+		}
+	}
+	if n < 10 {
+		t.Fatalf("only %d sums read", n)
 	}
 }
