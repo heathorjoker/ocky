@@ -54,7 +54,7 @@ flowchart LR
 1. What a transaction is ✅
 2. Begin, commit, rollback: one basket for the whole transaction, one ✓ ✅
 3. Isolation: one writer at a time, and readers see only committed data ✅
-4. Shell commands `begin`, `commit`, `rollback`
+4. Shell commands `begin`, `commit`, `rollback` ✅
 5. Crash tests: half a transaction never shows; and one fsync for many changes
 
 ## Step 2: begin, commit, rollback
@@ -136,6 +136,37 @@ readers.
 |---|---|
 | `TestTxReadersDontWait` | a reader gets the old value at once while a transaction runs; a second writer waits |
 | `TestTxTransfers` | 150 transfers between 10 accounts while three readers keep adding them up: the total never changes |
+
+## Step 4: in the shell
+
+```
+ocky> set anna 100
+OK
+ocky> begin
+OK
+ocky*> set anna 70
+OK
+ocky*> set ben 80
+OK
+ocky*> get anna
+70
+ocky*> rollback
+OK
+ocky> get anna
+100
+ocky> get ben
+(nil)
+```
+
+- The `*` in `ocky*>` means a transaction is open.
+- Inside it, `get`, `keys` and `count` see the transaction's own changes.
+- Each `OK` inside a transaction only means "done in RAM". The `OK` after
+  `commit` is the one that means "saved".
+- `exit` (or Ctrl-D) with an open transaction rolls it back and says so.
+  Nothing is ever committed by accident.
+
+The shell's commands are tested now too (`cmd/ocky/main_test.go`): a script of
+commands in, the exact output compared.
 
 ## Choices
 

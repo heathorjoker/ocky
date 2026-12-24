@@ -28,7 +28,8 @@ ocky> exit
 Data is saved to the file on every write.
 
 Commands: `set <key> <value>`, `get <key>`, `del <key>`, `count`,
-`keys`, `keys <from> <to>` (stops before `<to>`), `help`, `exit`.
+`keys`, `keys <from> <to>` (stops before `<to>`), `stats`, `begin`, `commit`,
+`rollback`, `help`, `exit`.
 
 ## How it stores data
 

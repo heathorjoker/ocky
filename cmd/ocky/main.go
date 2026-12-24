@@ -13,6 +13,9 @@
 //	count               number of keys stored
 //	keys [from [to]]    list keys in order, from included, to not
 //	stats               what the buffer pool did
+//	begin               start a transaction
+//	commit              make its changes count, all together
+//	rollback            throw its changes away
 //	help                show commands
 //	exit                quit
 package main
@@ -22,6 +25,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -38,6 +42,9 @@ const helpText = `commands:
   keys <from>         list the keys from <from> on
   keys <from> <to>    the same, but stop before <to>
   stats               what the buffer pool did
+  begin               start a transaction: the next changes count together
+  commit              make all changes of the transaction count
+  rollback            throw all changes of the transaction away
   help                show this help
   exit                quit`
 
@@ -69,23 +76,82 @@ func main() {
 		}
 	}
 
+	sh := &shell{db: db, out: os.Stdout}
+	defer sh.end()
 	in := bufio.NewScanner(os.Stdin)
 
 	fmt.Printf("ocky — %s — type 'help' for commands\n", *path)
 	for {
-		fmt.Print("ocky> ")
+		fmt.Print(sh.prompt())
 		if !in.Scan() {
 			fmt.Println()
 			return // EOF (Ctrl-D)
 		}
-		if quit := run(db, in.Text()); quit {
+		if quit := sh.run(in.Text()); quit {
 			return
 		}
 	}
 }
 
+// shell runs commands against the database, inside a transaction if one was
+// begun.
+type shell struct {
+	db  *store.TreeStore
+	tx  *store.Tx // nil outside a transaction
+	out io.Writer
+}
+
+func (sh *shell) prompt() string {
+	if sh.tx != nil {
+		return "ocky*> " // the * says: a transaction is open
+	}
+	return "ocky> "
+}
+
+func (sh *shell) say(format string, args ...any) { fmt.Fprintf(sh.out, format+"\n", args...) }
+
+// end rolls back a transaction that is still open when the shell stops.
+func (sh *shell) end() {
+	if sh.tx != nil {
+		sh.tx.Rollback()
+		sh.tx = nil
+		sh.say("transaction rolled back: it was never committed")
+	}
+}
+
+// write runs one change: inside the open transaction, or as a transaction of
+// its own.
+func (sh *shell) write(change func(*store.Tx) error) error {
+	if sh.tx != nil {
+		return change(sh.tx)
+	}
+	tx, err := sh.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := change(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func (sh *shell) get(key string) (string, error) {
+	if sh.tx != nil {
+		return sh.tx.Get(key)
+	}
+	return sh.db.Get(key)
+}
+
+func (sh *shell) scan(from, to string, fn func(key, value string) bool) error {
+	if sh.tx != nil {
+		return sh.tx.Scan(from, to, fn)
+	}
+	return sh.db.Scan(from, to, fn)
+}
+
 // run executes one line of input and reports whether the shell should exit.
-func run(db *store.TreeStore, line string) bool {
+func (sh *shell) run(line string) bool {
 	// SplitN with 3 keeps everything after the key together,
 	// so `set greeting hello world` stores "hello world".
 	parts := strings.SplitN(strings.TrimSpace(line), " ", 3)
@@ -96,50 +162,35 @@ func run(db *store.TreeStore, line string) bool {
 		// empty line, do nothing
 	case "set":
 		if len(parts) < 3 {
-			fmt.Println("usage: set <key> <value>")
+			sh.say("usage: set <key> <value>")
 			return false
 		}
-		if err := db.Set(parts[1], parts[2]); err != nil {
-			fmt.Println("error:", err)
-			return false
-		}
-		fmt.Println("OK")
+		sh.result(sh.write(func(tx *store.Tx) error { return tx.Set(parts[1], parts[2]) }))
 	case "get":
 		if len(parts) != 2 {
-			fmt.Println("usage: get <key>")
+			sh.say("usage: get <key>")
 			return false
 		}
-		v, err := db.Get(parts[1])
-		if errors.Is(err, store.ErrNotFound) {
-			fmt.Println("(nil)")
-			return false
+		v, err := sh.get(parts[1])
+		if err == nil {
+			sh.say("%s", v)
+		} else {
+			sh.result(err)
 		}
-		if err != nil {
-			fmt.Println("error:", err)
-			return false
-		}
-		fmt.Println(v)
 	case "del":
 		if len(parts) != 2 {
-			fmt.Println("usage: del <key>")
+			sh.say("usage: del <key>")
 			return false
 		}
-		if err := db.Delete(parts[1]); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				fmt.Println("(nil)")
-			} else {
-				fmt.Println("error:", err)
-			}
-			return false
-		}
-		fmt.Println("OK")
+		sh.result(sh.write(func(tx *store.Tx) error { return tx.Delete(parts[1]) }))
 	case "count":
-		n, err := db.Count()
-		if err != nil {
-			fmt.Println("error:", err)
-			return false
+		n := 0
+		err := sh.scan("", "", func(_, _ string) bool { n++; return true })
+		if err == nil {
+			sh.say("%d", n)
+		} else {
+			sh.result(err)
 		}
-		fmt.Println(n)
 	case "keys":
 		from, to := "", ""
 		if len(parts) > 1 {
@@ -149,27 +200,63 @@ func run(db *store.TreeStore, line string) bool {
 			to = parts[2]
 		}
 		found := false
-		err := db.Scan(from, to, func(key, _ string) bool {
-			fmt.Println(key)
+		err := sh.scan(from, to, func(key, _ string) bool {
+			sh.say("%s", key)
 			found = true
 			return true
 		})
 		if err != nil {
-			fmt.Println("error:", err)
+			sh.result(err)
 		} else if !found {
-			fmt.Println("(empty)")
+			sh.say("(empty)")
+		}
+	case "begin":
+		if sh.tx != nil {
+			sh.say("error: a transaction is already open; commit or rollback first")
+			return false
+		}
+		tx, err := sh.db.Begin()
+		if err != nil {
+			sh.result(err)
+			return false
+		}
+		sh.tx = tx
+		sh.say("OK")
+	case "commit", "rollback":
+		if sh.tx == nil {
+			sh.say("error: no transaction is open; use begin first")
+			return false
+		}
+		tx := sh.tx
+		sh.tx = nil
+		if cmd == "commit" {
+			sh.result(tx.Commit())
+		} else {
+			sh.result(tx.Rollback())
 		}
 	case "stats":
-		s := db.PoolStats()
-		fmt.Printf("buffer pool: %d of %d pages in use (%d KB)\n", s.Pages, s.Size, s.Pages*pager.PageSize/1024)
-		fmt.Printf("reads: %d from RAM, %d from disk (%.1f%% from RAM)\n", s.Hits, s.Misses, 100*s.HitRate())
-		fmt.Printf("pages that left to make room: %d\n", s.Evictions)
+		s := sh.db.PoolStats()
+		sh.say("buffer pool: %d of %d pages in use (%d KB)", s.Pages, s.Size, s.Pages*pager.PageSize/1024)
+		sh.say("reads: %d from RAM, %d from disk (%.1f%% from RAM)", s.Hits, s.Misses, 100*s.HitRate())
+		sh.say("pages that left to make room: %d", s.Evictions)
 	case "help":
-		fmt.Println(helpText)
+		sh.say(helpText)
 	case "exit", "quit":
 		return true
 	default:
-		fmt.Printf("unknown command %q — type 'help'\n", cmd)
+		sh.say("unknown command %q — type 'help'", cmd)
 	}
 	return false
+}
+
+// result prints OK, (nil) for a missing key, or the error.
+func (sh *shell) result(err error) {
+	switch {
+	case err == nil:
+		sh.say("OK")
+	case errors.Is(err, store.ErrNotFound):
+		sh.say("(nil)")
+	default:
+		sh.say("error: %v", err)
+	}
 }
