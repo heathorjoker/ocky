@@ -5,14 +5,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/heathorjoker/ocky/query"
 	"github.com/heathorjoker/ocky/store"
 )
 
-// script runs lines through a shell and returns everything it printed.
+// script runs lines through a shell and returns everything it printed, as a
+// terminal would show it.
 func script(t *testing.T, db *store.TreeStore, lines ...string) string {
 	t.Helper()
 	var out strings.Builder
-	sh := &shell{db: db, out: &out}
+	sh := &shell{sess: query.NewSession(db), out: &out}
 	for _, line := range lines {
 		out.WriteString(sh.prompt() + line + "\n")
 		if sh.run(line) {
@@ -33,52 +35,43 @@ func open(t *testing.T) *store.TreeStore {
 	return db
 }
 
-func TestShellTransaction(t *testing.T) {
+func TestShell(t *testing.T) {
 	db := open(t)
 	got := script(t, db,
 		"set anna 100",
-		"begin",
-		"set anna 70",
-		"set ben 80",
-		"get anna",
+		"BEGIN; set anna 70; set ben 80; get anna",
 		"rollback",
-		"get anna",
-		"get ben",
-		"begin",
-		"set anna 70",
-		"set ben 80",
+		"get anna; get ben",
+		"set greeting hello world",
+		"set greeting 'hello world'; scan",
+		"keys from b limit 1",
 		"commit",
-		"get ben",
-		"commit",
+		"sett x 1",
 	)
 	want := `ocky> set anna 100
 OK
-ocky> begin
+ocky> BEGIN; set anna 70; set ben 80; get anna
 OK
-ocky*> set anna 70
 OK
-ocky*> set ben 80
 OK
-ocky*> get anna
 70
 ocky*> rollback
 OK
-ocky> get anna
+ocky> get anna; get ben
 100
-ocky> get ben
 (nil)
-ocky> begin
+ocky> set greeting hello world
+                         ^ unexpected "world" after SET; use quotes for text with spaces, or ; between statements
+ocky> set greeting 'hello world'; scan
 OK
-ocky*> set anna 70
-OK
-ocky*> set ben 80
-OK
-ocky*> commit
-OK
-ocky> get ben
-80
+anna = 100
+greeting = hello world
+ocky> keys from b limit 1
+greeting
 ocky> commit
-error: no transaction is open; use begin first
+error: no transaction is open; use BEGIN first
+ocky> sett x 1
+      ^ unknown command "sett"; type HELP
 `
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
@@ -87,7 +80,7 @@ error: no transaction is open; use begin first
 
 func TestShellExitRollsBack(t *testing.T) {
 	db := open(t)
-	got := script(t, db, "begin", "set anna 1", "begin", "exit")
+	got := script(t, db, "begin; set anna 1", "begin", "exit")
 	if !strings.Contains(got, "already open") || !strings.HasSuffix(got, "transaction rolled back: it was never committed\n") {
 		t.Fatalf("got:\n%s", got)
 	}

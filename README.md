@@ -15,21 +15,28 @@ go run ./cmd/ocky -db my.db    # or pick a file
 ```
 
 ```
-ocky — ocky-tree.db — type 'help' for commands
-ocky> set name alice
+ocky — ocky-tree.db — type HELP for the language
+ocky> set name alice; set city 'new york'
 OK
-ocky> get name
-alice
-ocky> keys
-name
+OK
+ocky> scan
+city = new york
+name = alice
+ocky> begin; set name bob; get name
+OK
+OK
+bob
+ocky*> rollback
+OK
 ocky> exit
 ```
 
-Data is saved to the file on every write.
+Every change is saved (through the write-ahead log) before it says `OK`.
 
-Commands: `set <key> <value>`, `get <key>`, `del <key>`, `count`,
-`keys`, `keys <from> <to>` (stops before `<to>`), `stats`, `begin`, `commit`,
-`rollback`, `help`, `exit`.
+The language: `SET key value`, `GET key`, `DEL key`,
+`KEYS|SCAN [FROM a] [TO b] [LIMIT n]`, `COUNT [FROM a] [TO b]`, `BEGIN`,
+`COMMIT`, `ROLLBACK`, `STATS`, `HELP`, `EXIT`. Keywords may be lower case;
+quote text with spaces; separate statements with `;`.
 
 ## How it stores data
 
@@ -45,6 +52,7 @@ command reads only the pages it needs.
   and link to the next leaf; the nodes above them say where to go.
 - `wal/`: the write-ahead log, repair at start, and checkpoints.
 - `pool/`: the buffer pool, 256 pages kept in RAM.
+- `query/`: the query language: lexer, parser and executor.
 - `store/`: `TreeStore` puts a lock around the tree and sends every change
   through the log.
 
@@ -112,5 +120,5 @@ go test -race ./...
 - [x] 6. Write-ahead log
 - [x] 7. Buffer pool
 - [x] 8. Transactions
-- [ ] 9. Query language
+- [x] 9. Query language
 - [ ] 10. TCP client/server

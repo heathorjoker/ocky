@@ -1,6 +1,6 @@
 # Brick 9: Query language
 
-**Branch:** `Brick9` · **Code:** `query/` · **Status:** in progress
+**Branch:** `Brick9` · **Code:** `query/`, `cmd/ocky/main.go` · **Status:** done ✅
 
 ## The problem
 
@@ -62,7 +62,7 @@ STATS | HELP | EXIT
 3. The parser: statements out of tokens, with errors that say where ✅
 4. The executor: runs statements on the database, in or outside a
    transaction, and returns results instead of printing them ✅
-5. The shell uses all three, and points at mistakes with `^`
+5. The shell uses all three, and points at mistakes with `^` ✅
 
 ## Step 2: the lexer
 
@@ -184,6 +184,41 @@ network instead, and nothing here has to change.
 
 So `set a 1; set b` changes nothing (a mistake in the text), while
 `begin; set a 1; begin` runs two statements and then reports "already open".
+
+## Step 5: the shell speaks the language
+
+The shell no longer understands anything itself. It reads a line, hands it to
+a session, and prints the results:
+
+```
+ocky> set greeting hello world
+                         ^ unexpected "world" after SET; use quotes for text with spaces, or ; between statements
+ocky> set greeting 'hello world'; scan
+OK
+greeting = hello world
+ocky> BEGIN; set a 1; set b 2; COMMIT
+OK
+OK
+OK
+OK
+ocky> sett x 1
+      ^ unknown command "sett"; type HELP
+```
+
+The `^` stands right under the mistake, because every error carries the column
+of its token.
+
+### What changed for you
+
+| Before | Now |
+|---|---|
+| `set greeting hello world` | `set greeting 'hello world'` (quotes for spaces) |
+| `keys a b` | `keys from a to b` |
+| one command per line | several, with `;` |
+| — | `SCAN` shows values; `LIMIT n`; `COUNT FROM a TO b` |
+
+The shell's own code shrank from about 200 lines to 60. Everything it used to
+do now lives in `query`, ready for brick 10's server.
 
 ## Choices
 

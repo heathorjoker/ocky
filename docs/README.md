@@ -27,7 +27,7 @@ previous brick, so the "why" only makes sense in sequence. For each brick:
 | 6 | [Write-ahead log](brick-06-wal.md) | `Brick6` | Save every change in a log first, so a power cut can be repaired |
 | 7 | [Buffer pool](brick-07-buffer-pool.md) | `Brick7` | Keep often-used pages in RAM, so most reads need no disk |
 | 8 | [Transactions](brick-08-transactions.md) | `Brick8` | Several changes count together: all or nothing |
-| 9 | [Query language](brick-09-query-language.md) (in progress) | `Brick9` | Text becomes tokens, tokens become statements, statements run |
+| 9 | [Query language](brick-09-query-language.md) | `Brick9` | Text becomes tokens, tokens become statements, statements run |
 
 - [Playground: B+ tree and write-ahead log](playground-tree-and-wal.md): insert records
   and watch the tree, the log and the file change. Cut the power and see the repair.
@@ -44,5 +44,5 @@ previous brick, so the "why" only makes sense in sequence. For each brick:
 6. Write-ahead log ✅
 7. Buffer pool ✅
 8. Transactions ✅
-9. Query language
+9. Query language ✅
 10. TCP client/server
