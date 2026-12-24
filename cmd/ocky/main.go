@@ -12,6 +12,7 @@
 //	del <key>           delete a key
 //	count               number of keys stored
 //	keys [from [to]]    list keys in order, from included, to not
+//	stats               what the buffer pool did
 //	help                show commands
 //	exit                quit
 package main
@@ -36,6 +37,7 @@ const helpText = `commands:
   keys                list all keys, sorted
   keys <from>         list the keys from <from> on
   keys <from> <to>    the same, but stop before <to>
+  stats               what the buffer pool did
   help                show this help
   exit                quit`
 
@@ -157,6 +159,11 @@ func run(db *store.TreeStore, line string) bool {
 		} else if !found {
 			fmt.Println("(empty)")
 		}
+	case "stats":
+		s := db.PoolStats()
+		fmt.Printf("buffer pool: %d of %d pages in use (%d KB)\n", s.Pages, s.Size, s.Pages*pager.PageSize/1024)
+		fmt.Printf("reads: %d from RAM, %d from disk (%.1f%% from RAM)\n", s.Hits, s.Misses, 100*s.HitRate())
+		fmt.Printf("pages that left to make room: %d\n", s.Evictions)
 	case "help":
 		fmt.Println(helpText)
 	case "exit", "quit":

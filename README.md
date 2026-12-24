@@ -43,6 +43,7 @@ command reads only the pages it needs.
 - `btree/`: each tree node is one page. Leaves hold the records in key order
   and link to the next leaf; the nodes above them say where to go.
 - `wal/`: the write-ahead log, repair at start, and checkpoints.
+- `pool/`: the buffer pool, 256 pages kept in RAM.
 - `store/`: `TreeStore` puts a lock around the tree and sends every change
   through the log.
 
@@ -108,7 +109,7 @@ go test -race ./...
 - [x] 4. Pages (fixed-size disk blocks, slotted pages)
 - [x] 5. B+ tree on pages
 - [x] 6. Write-ahead log
-- [ ] 7. Buffer pool
+- [x] 7. Buffer pool
 - [ ] 8. Transactions
 - [ ] 9. Query language
 - [ ] 10. TCP client/server

@@ -25,7 +25,7 @@ previous brick, so the "why" only makes sense in sequence. For each brick:
 | 4 | [Pages](brick-04-pages.md) | `Brick4` | Fixed-size blocks you can jump to; slotted pages number the records inside |
 | 5 | [B+ tree](brick-05-btree.md) | `Brick5` | A wide, shallow tree of pages finds any key in 3–4 reads |
 | 6 | [Write-ahead log](brick-06-wal.md) | `Brick6` | Save every change in a log first, so a power cut can be repaired |
-| 7 | [Buffer pool](brick-07-buffer-pool.md) (in progress) | `Brick7` | Keep often-used pages in RAM, so most reads need no disk |
+| 7 | [Buffer pool](brick-07-buffer-pool.md) | `Brick7` | Keep often-used pages in RAM, so most reads need no disk |
 
 - [Playground: B+ tree and write-ahead log](playground-tree-and-wal.md): insert records
   and watch the tree, the log and the file change. Cut the power and see the repair.
@@ -40,7 +40,7 @@ previous brick, so the "why" only makes sense in sequence. For each brick:
 4. Pages (fixed-size disk blocks, slotted pages) ✅
 5. B+ tree on pages ✅
 6. Write-ahead log ✅
-7. Buffer pool
+7. Buffer pool ✅
 8. Transactions
 9. Query language
 10. TCP client/server

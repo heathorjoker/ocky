@@ -204,6 +204,9 @@ func (v *View) ReadPage(id pager.PageID) ([]byte, error) {
 	return data, nil
 }
 
+// PoolStats returns what the buffer pool did so far.
+func (v *View) PoolStats() pool.Stats { return v.pool.Stats() }
+
 // UsableSize returns how many bytes of each page can be used.
 func (v *View) UsableSize() int { return v.file.UsableSize() }
 

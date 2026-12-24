@@ -28,6 +28,33 @@ type Pool struct {
 	table map[pager.PageID]int // page ID → its slot: the "page table"
 	free  []int                // slots with no page
 	hand  int                  // the clock hand: the next slot to look at
+	stats Stats
+}
+
+// Stats counts what the pool did.
+type Stats struct {
+	Hits      int64 // Get found the page
+	Misses    int64 // Get did not
+	Evictions int64 // a page left to make room
+	Pages     int   // pages in the pool now
+	Size      int   // room for this many
+}
+
+// HitRate returns the share of Gets that found their page, from 0 to 1.
+func (s Stats) HitRate() float64 {
+	if s.Hits+s.Misses == 0 {
+		return 0
+	}
+	return float64(s.Hits) / float64(s.Hits+s.Misses)
+}
+
+// Stats returns the counts so far.
+func (p *Pool) Stats() Stats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.stats
+	s.Pages, s.Size = len(p.table), len(p.slots)
+	return s
 }
 
 // New returns an empty pool with room for size pages.
@@ -56,8 +83,10 @@ func (p *Pool) Get(id pager.PageID) ([]byte, bool) {
 	defer p.mu.Unlock()
 	i, ok := p.table[id]
 	if !ok {
+		p.stats.Misses++
 		return nil, false
 	}
+	p.stats.Hits++
 	p.slots[i].used = true
 	return bytes.Clone(p.slots[i].data), true
 }
@@ -101,6 +130,7 @@ func (p *Pool) evict() {
 			continue
 		}
 		delete(p.table, s.id)
+		p.stats.Evictions++
 		*s = slot{}
 		p.free = append(p.free, i)
 		return

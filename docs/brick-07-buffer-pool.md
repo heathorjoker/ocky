@@ -1,6 +1,6 @@
 # Brick 7: Buffer pool
 
-**Branch:** `Brick7` · **Code:** `pool/pool.go`, `wal/view.go` · **Status:** in progress
+**Branch:** `Brick7` · **Code:** `pool/pool.go`, `wal/view.go`, `cmd/ocky/main.go` · **Status:** done ✅
 
 ## The problem
 
@@ -65,7 +65,7 @@ leave.
    that was not used recently ✅
 4. Changed pages go into the pool at commit, so reading them right after a
    `set` does not need the log ✅
-5. Counting hits and misses, and a `stats` command in the shell
+5. Counting hits and misses, and a `stats` command in the shell ✅
 
 ## Step 2: page slots and a page table
 
@@ -175,6 +175,43 @@ that left the pool before the checkpoint, and after a crash.
 
 `TestPoolKeepsCommittedPages` changes a key and reads it back: **zero** reads
 of the log.
+
+## Step 5: counting, and a `stats` command
+
+The pool now counts three things:
+
+| Count | Means |
+|---|---|
+| **hits** | a read found its page in RAM |
+| **misses** | a read had to go to the log or the database file |
+| **evictions** | a page left to make room |
+
+The shell shows them:
+
+```
+ocky> stats
+buffer pool: 1 of 256 pages in use (4 KB)
+reads: 600 from RAM, 0 from disk (100.0% from RAM)
+pages that left to make room: 0
+```
+
+With 300 records the whole tree is one leaf, so everything comes from RAM.
+
+### Is it faster?
+
+A benchmark reads random keys out of 20,000 records (about 120 pages, so they
+all fit in the pool):
+
+| | Time per `get` | Reads from RAM |
+|---|---|---|
+| pool with 1 slot (practically none) | 8.0 µs | 0% |
+| pool with 256 slots | 3.5 µs | 98% |
+
+More than twice as fast, although the operating system already keeps the file
+in its own cache. On a cold disk, the difference would be far bigger: each miss
+could cost 0.1 ms on an SSD instead of 0.004.
+
+The remaining 2% are the first reads of each page, before it was in the pool.
 
 ## Choices
 

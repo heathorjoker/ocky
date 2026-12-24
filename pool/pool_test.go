@@ -94,3 +94,16 @@ func TestZeroSize(t *testing.T) {
 		t.Fatal("a pool of size 0 kept a page")
 	}
 }
+
+func TestStats(t *testing.T) {
+	p := New(2)
+	p.Get(1)            // miss
+	p.Put(1, page('a')) //
+	p.Get(1)            // hit
+	p.Put(2, page('b'))
+	p.Put(3, page('c')) // one page leaves
+	s := p.Stats()
+	if s.Hits != 1 || s.Misses != 1 || s.Evictions != 1 || s.Pages != 2 || s.Size != 2 || s.HitRate() != 0.5 {
+		t.Fatalf("stats = %+v", s)
+	}
+}

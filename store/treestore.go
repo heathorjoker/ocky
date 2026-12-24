@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/heathorjoker/ocky/btree"
+	"github.com/heathorjoker/ocky/pool"
 	"github.com/heathorjoker/ocky/wal"
 )
 
@@ -90,6 +91,9 @@ func (s *TreeStore) CheckpointErr() error {
 	defer s.mu.RUnlock()
 	return s.db.View.CheckpointErr()
 }
+
+// PoolStats returns what the buffer pool did so far.
+func (s *TreeStore) PoolStats() pool.Stats { return s.db.View.PoolStats() }
 
 // Get returns the value stored under key, or ErrNotFound.
 func (s *TreeStore) Get(key string) (string, error) {
