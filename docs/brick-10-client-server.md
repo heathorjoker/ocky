@@ -59,7 +59,7 @@ server → client:   .OK
 1. What a client and a server are, and the protocol ✅
 2. The protocol in code: writing and reading answers ✅
 3. The server: one goroutine and one session per connection ✅
-4. The client: `ocky -connect host:7070`, and `ocky -serve :7070`
+4. The client: `ocky -connect host:7070`, and `ocky -serve :7070` ✅
 5. Shutting down cleanly, and tests with many clients at once
 
 ## Step 2: the protocol in code
@@ -139,6 +139,55 @@ wait for a client that will never come back.
 | `TestServer` | a conversation, byte for byte, with the error column |
 | `TestTwoClients` | Ben sees 100 while Anna's transaction is open, and 70 after her commit |
 | `TestDisconnectRollsBack` | a client vanishes mid-transaction: its change is gone, and the next writer is not blocked |
+
+## Step 4: the client, and two new ways to start ocky
+
+| Start | Does |
+|---|---|
+| `ocky` | a shell on the database file, as before |
+| `ocky -serve :7070` | opens the database and lets clients in; no shell |
+| `ocky -connect localhost:7070` | a shell on a database served elsewhere |
+
+Try it in two terminals:
+
+```
+terminal 1:  go run ./cmd/ocky -serve :7070
+             ocky: serving on [::]:7070
+             ocky: 127.0.0.1:56056 connected
+
+terminal 2:  go run ./cmd/ocky -connect localhost:7070
+             ocky> set city 'new york'; begin; set x 1
+             OK
+             OK
+             OK
+             ocky*> exit
+
+terminal 1:  ocky: 127.0.0.1:56056 left with an open transaction: rolled back
+```
+
+### One shell, two ways to ask
+
+The shell does not care where its answers come from. It hands each line to an
+"asker" and prints the answer:
+
+```mermaid
+flowchart LR
+  S["shell"] --> A{"asker"}
+  A -->|"ocky"| L["local session<br/>in this program"]
+  A -->|"ocky -connect"| C["client"] -->|TCP| R["server's session"]
+```
+
+Both give back the same kind of answer (lines, an error with its column, and
+whether a transaction is open), so the prompt, the `*` and the `^` work the
+same either way. A test runs the shell against a real server.
+
+### A detour: Go 1.22.2 and macOS
+
+The first program that used the network crashed at once with
+`missing LC_UUID load command`. Recent macOS refuses programs without an id,
+and the linker of Go 1.22.2 leaves it out when the network is used. Go 1.23
+fixed it. `go.mod` now says `toolchain go1.23.10`, and the `go` command picks
+that version by itself. The language stays at 1.22.
 
 ## Choices
 

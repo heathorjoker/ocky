@@ -136,3 +136,19 @@ func TestNonsense(t *testing.T) {
 		t.Fatalf("empty line: %q", got)
 	}
 }
+
+func TestClient(t *testing.T) {
+	addr, _ := start(t)
+	c, err := Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	a, err := c.Ask("set 'my key' 'two words'; scan")
+	if err != nil || strings.Join(a.Lines, ",") != "OK,my key = two words" {
+		t.Fatalf("answer %+v, %v", a, err)
+	}
+	if _, err := c.Ask("get a\nset b 1"); err == nil {
+		t.Fatal("a request with a line break was sent")
+	}
+}

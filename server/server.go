@@ -87,7 +87,7 @@ func (s *Server) handle(conn net.Conn) {
 			return
 		}
 		results, err := sess.Run(line)
-		answer := answerFor(results, err, sess.InTx())
+		answer := AnswerFor(results, err, sess.InTx())
 		if err := WriteAnswer(w, answer); err != nil || answer.Bye {
 			return
 		}

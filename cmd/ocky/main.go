@@ -2,8 +2,11 @@
 //
 // Usage:
 //
-//	ocky [-db path]     open (or create) the database file, default ocky-tree.db,
-//	                    and its write-ahead log next to it (ocky-tree.db-wal)
+//	ocky [-db path]               open (or create) the database file, default
+//	                              ocky-tree.db, and its write-ahead log next to
+//	                              it (ocky-tree.db-wal), and start a shell
+//	ocky [-db path] -serve :7070  let clients use the database over TCP instead
+//	ocky -connect host:7070       a shell on a database served elsewhere
 //
 // The query language (brick 9):
 //
@@ -27,20 +30,57 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"os"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/heathorjoker/ocky/pager"
 	"github.com/heathorjoker/ocky/query"
+	"github.com/heathorjoker/ocky/server"
 	"github.com/heathorjoker/ocky/store"
 )
 
 func main() {
 	path := flag.String("db", "ocky-tree.db", "path to the database file")
+	serve := flag.String("serve", "", "serve the database over TCP at this address, such as :7070")
+	connect := flag.String("connect", "", "connect to an ocky server at this address, such as localhost:7070")
 	flag.Parse()
 
-	db, err := store.OpenTree(*path)
+	if *connect != "" {
+		c, err := server.Dial(*connect)
+		if err != nil {
+			fail(err)
+		}
+		defer c.Close()
+		runShell(c, *connect)
+		return
+	}
+
+	db := openDB(*path)
+	defer db.Close()
+	if *serve != "" {
+		serveDB(db, *serve)
+		return
+	}
+	sess := query.NewSession(db)
+	defer func() {
+		if sess.Close() {
+			fmt.Println("transaction rolled back: it was never committed")
+		}
+	}()
+	runShell(local{sess}, *path)
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "ocky:", err)
+	os.Exit(1)
+}
+
+// openDB opens the database and reports a repair after a crash.
+func openDB(path string) *store.TreeStore {
+	db, err := store.OpenTree(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ocky:", err)
 		if errors.Is(err, pager.ErrNotPageFile) {
@@ -48,8 +88,6 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	defer db.Close()
-
 	if r := db.Repair(); r.Needed() {
 		fmt.Fprintf(os.Stderr, "ocky: was not closed properly; repaired the database from its log (%d changes copied", r.Changes)
 		if r.DroppedBytes > 0 {
@@ -63,32 +101,66 @@ func main() {
 			fmt.Fprintln(os.Stderr, "ocky: warning: could not copy the log into the database file yet:", r.CheckpointErr)
 		}
 	}
+	return db
+}
 
-	sh := &shell{sess: query.NewSession(db), out: os.Stdout}
-	defer sh.end()
+// serveDB lets clients use db over TCP until the program is stopped.
+func serveDB(db *store.TreeStore, addr string) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fail(err)
+	}
+	s := server.New(db)
+	s.Log = log.New(os.Stderr, "ocky: ", log.LstdFlags)
+	s.Log.Printf("serving on %s", ln.Addr())
+	if err := s.Serve(ln); err != nil {
+		fail(err)
+	}
+}
+
+// asker answers one line of the query language: a local session, or a
+// server over the network.
+type asker interface {
+	Ask(line string) (server.Answer, error)
+}
+
+// local runs lines in this program.
+type local struct{ sess *query.Session }
+
+func (l local) Ask(line string) (server.Answer, error) {
+	results, err := l.sess.Run(line)
+	return server.AnswerFor(results, err, l.sess.InTx()), nil
+}
+
+func runShell(db asker, name string) {
+	sh := &shell{db: db, out: os.Stdout}
 	in := bufio.NewScanner(os.Stdin)
-
-	fmt.Printf("ocky — %s — type HELP for the language\n", *path)
+	fmt.Printf("ocky — %s — type HELP for the language\n", name)
 	for {
 		fmt.Print(sh.prompt())
 		if !in.Scan() {
 			fmt.Println()
 			return // EOF (Ctrl-D)
 		}
-		if quit := sh.run(in.Text()); quit {
+		quit, err := sh.run(in.Text())
+		if err != nil {
+			fail(err)
+		}
+		if quit {
 			return
 		}
 	}
 }
 
-// shell reads lines of the query language and prints what they give back.
+// shell reads lines of the query language and prints the answers.
 type shell struct {
-	sess *query.Session
+	db   asker
 	out  io.Writer
+	inTx bool // after the last answer
 }
 
 func (sh *shell) prompt() string {
-	if sh.sess.InTx() {
+	if sh.inTx {
 		return "ocky*> " // the * says: a transaction is open
 	}
 	return "ocky> "
@@ -96,33 +168,25 @@ func (sh *shell) prompt() string {
 
 func (sh *shell) say(format string, args ...any) { fmt.Fprintf(sh.out, format+"\n", args...) }
 
-// end rolls back a transaction that is still open when the shell stops.
-func (sh *shell) end() {
-	if sh.sess.Close() {
-		sh.say("transaction rolled back: it was never committed")
+// run executes one line and reports whether the shell should exit. An error
+// means the database could not be asked at all, such as a lost connection.
+func (sh *shell) run(line string) (bool, error) {
+	prompt := sh.prompt()
+	a, err := sh.db.Ask(line)
+	if err != nil {
+		return true, err
 	}
-}
-
-// run executes one line and reports whether the shell should exit.
-func (sh *shell) run(line string) bool {
-	results, err := sh.sess.Run(line)
-	for _, r := range results {
-		if r.Kind == query.Quit {
-			return true
-		}
-		for _, text := range r.Text() {
-			sh.say("%s", text)
-		}
+	sh.inTx = a.InTx
+	for _, text := range a.Lines {
+		sh.say("%s", text)
 	}
-	var mistake *query.Error
 	switch {
-	case errors.As(err, &mistake):
-		// Point at the mistake: the line again, and ^ under the column.
-		prompt := sh.prompt()
-		column := utf8.RuneCountInString(line[:mistake.Pos])
-		sh.say("%s^ %s", strings.Repeat(" ", len(prompt)+column), mistake.Msg)
-	case err != nil:
-		sh.say("error: %v", err)
+	case a.Err != "" && a.ErrPos >= 0 && a.ErrPos <= len(line):
+		// Point at the mistake: ^ under its column.
+		column := utf8.RuneCountInString(line[:a.ErrPos])
+		sh.say("%s^ %s", strings.Repeat(" ", len(prompt)+column), a.Err)
+	case a.Err != "":
+		sh.say("error: %s", a.Err)
 	}
-	return false
+	return a.Bye, nil
 }

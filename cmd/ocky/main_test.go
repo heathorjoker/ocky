@@ -1,11 +1,13 @@
 package main
 
 import (
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/heathorjoker/ocky/query"
+	"github.com/heathorjoker/ocky/server"
 	"github.com/heathorjoker/ocky/store"
 )
 
@@ -14,14 +16,17 @@ import (
 func script(t *testing.T, db *store.TreeStore, lines ...string) string {
 	t.Helper()
 	var out strings.Builder
-	sh := &shell{sess: query.NewSession(db), out: &out}
+	sess := query.NewSession(db)
+	sh := &shell{db: local{sess}, out: &out}
 	for _, line := range lines {
 		out.WriteString(sh.prompt() + line + "\n")
-		if sh.run(line) {
+		if quit, err := sh.run(line); err != nil || quit {
 			break
 		}
 	}
-	sh.end()
+	if sess.Close() {
+		out.WriteString("transaction rolled back: it was never committed\n")
+	}
 	return out.String()
 }
 
@@ -75,6 +80,42 @@ ocky> sett x 1
 `
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestShellRemote runs the same kind of shell against a server.
+func TestShellRemote(t *testing.T) {
+	db := open(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go server.New(db).Serve(ln)
+	c, err := server.Dial(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var out strings.Builder
+	sh := &shell{db: c, out: &out}
+	for _, line := range []string{"begin; set a 'x y'", "get a", "commit; set b", "exit"} {
+		out.WriteString(sh.prompt() + line + "\n")
+		if quit, err := sh.run(line); err != nil || quit {
+			break
+		}
+	}
+	want := `ocky> begin; set a 'x y'
+OK
+OK
+ocky*> get a
+x y
+ocky*> commit; set b
+                    ^ expected a value after the key; use quotes for text with spaces, found end of input
+ocky*> exit
+`
+	if out.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
 

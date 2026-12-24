@@ -126,8 +126,8 @@ func readLine(r *bufio.Reader) (string, error) {
 	}
 }
 
-// answerFor turns what a session gave back into an answer.
-func answerFor(results []query.Result, err error, inTx bool) Answer {
+// AnswerFor turns what a session gave back into an answer.
+func AnswerFor(results []query.Result, err error, inTx bool) Answer {
 	a := Answer{ErrPos: -1, InTx: inTx}
 	for _, r := range results {
 		if r.Kind == query.Quit {
