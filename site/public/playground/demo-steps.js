@@ -12,6 +12,7 @@ const pages = ['ocky-pages-playground', 'pages-playground.js'];
 const tree = ['ocky-btree-playground', 'btree-playground.js'];
 const wal = ['ocky-wal-playground', 'wal-playground.js'];
 const poolDemo = ['ocky-pool-demo', 'pool-demo.js'];
+const txDemo = ['ocky-tx-demo', 'tx-demo.js'];
 
 export const BRICKS = [
   {
@@ -176,13 +177,23 @@ export const BRICKS = [
     ],
   },
   {
-    n: 8, title: 'Transactions', planned: true,
+    n: 8, title: 'Transactions', notes: 'brick-08-transactions',
     steps: [
-      { title: 'All or nothing', planned: true, adds: 'Several changes that succeed or fail together.' },
-      { title: 'Begin, commit, rollback', planned: true, adds: 'One basket holds the whole transaction, with one commit mark at the end.' },
-      { title: 'Isolation', planned: true, adds: 'One writer at a time, and readers only ever see committed data.' },
-      { title: 'Shell commands', planned: true, adds: 'begin, commit and rollback in the shell.' },
-      { title: 'Crash tests', planned: true, adds: 'Proof that half a transaction never appears after a power cut.' },
+      { title: 'All or nothing', anchor: 'the-problem', demo: txDemo,
+        adds: 'Moving money is two changes. Each one is safe on its own, but a power cut between them loses the money.',
+        try: ['Move 30 from anna to ben, and cut the power in the middle. Then Start ocky: anna has 70, ben still 50.'] },
+      { title: 'Begin, commit, rollback', anchor: 'step-2-begin-commit-rollback', demo: txDemo,
+        adds: 'One basket stays open from begin to commit, and gets one ✓ and one fsync at the end. Rollback throws it away: nothing ever reached the disk.',
+        try: ['begin, set anna 70, set ben 80, commit: look at the log, two pages and one ✓.', 'begin, set anna 0, rollback: the log does not change.', 'While a transaction is open, let the reader get anna: it waits.'] },
+      { title: 'Isolation', anchor: 'step-3-isolation', demo: txDemo,
+        adds: 'Readers read the committed state, never the basket, so they see the old values at once, and all the new ones at the moment of commit. A second writer still waits.',
+        try: ['begin, set anna 70, then the reader gets anna: 100.', 'Commit, and the reader gets 70.', 'Press "A second writer: begin" while a transaction is open.'] },
+      { title: 'In the shell', anchor: 'step-4-in-the-shell', demo: txDemo,
+        adds: 'begin, commit and rollback are shell commands. The prompt is ocky*> while a transaction is open, and exit rolls it back.',
+        try: ['begin, set anna 70, get anna (70), rollback, get anna (100).', 'begin, set ben 80, exit.'] },
+      { title: 'Crash tests and the speed bonus', anchor: 'step-5-crash-tests-and-the-speed-bonus', demo: txDemo,
+        adds: 'A power cut at any moment leaves a transaction complete or absent, never half. And one fsync for many changes: 100 sets in one transaction are 64 times faster.',
+        try: ['begin, a few sets, then "Commit, but cut the power before the ✓". Start ocky: none of it is there.', 'Compare 100 sets each on its own with 100 sets in one transaction.'] },
     ],
   },
   {
