@@ -60,12 +60,49 @@ leave.
 
 1. What a buffer pool is and where it goes ✅
 2. Page slots and a page table: a fixed number of slots, and a map from page
-   number to slot, so a lookup is one step
+   number to slot, so a lookup is one step ✅
 3. Making room: when all slots are full, the **clock** algorithm picks a page
    that was not used recently
 4. Changed pages go into the pool at commit, so reading them right after a
    `set` does not need the log
 5. Counting hits and misses, and a `stats` command in the shell
+
+## Step 2: page slots and a page table
+
+The pool is a row of **slots**, each with room for one page, plus a **page
+table** that says which page sits in which slot:
+
+```
+page table              slots
+page 1  → slot 2        slot 0: page 9
+page 9  → slot 0        slot 1: (free)
+page 14 → slot 3        slot 2: page 1
+                        slot 3: page 14
+```
+
+Finding a page is one look into the page table, however big the pool is. No
+searching through the slots.
+
+| Operation | What happens |
+|---|---|
+| `Get` page 7 | page table has it? hand out a **copy**. Otherwise "not here" |
+| `Put` page 7 | already there? replace it. Otherwise take a free slot |
+| `Drop` page 7 | forget it; its slot becomes free |
+
+### Keeping it correct
+
+A pool that hands out an **old** version of a page would be worse than no pool.
+So when a change is committed, every page it touched is dropped from the pool.
+The next read fetches the new version from the log.
+
+A change that fails does not touch the pool at all: the pool still holds pages
+of the last committed state, which is exactly what reads should see.
+
+### Not finished yet
+
+When every slot is taken, a new page simply is not kept. With 256 slots and a
+small database that is fine, but a big database would fill the pool with
+whatever came first and never change. Step 3 fixes that.
 
 ## Choices
 

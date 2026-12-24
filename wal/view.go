@@ -6,12 +6,16 @@ import (
 	"slices"
 
 	"github.com/heathorjoker/ocky/pager"
+	"github.com/heathorjoker/ocky/pool"
 )
 
 // checkpointPages is how many page copies the log may hold before a commit
 // also does a checkpoint: about 4 MB, the same as SQLite. A bigger log means
 // fewer writes to the database file, but more to repair after a power cut.
 const checkpointPages = 1000
+
+// PoolPages is how many pages the buffer pool keeps in RAM: 1 MB.
+const PoolPages = 256
 
 // File is the database file. *pager.Pager is one.
 type File interface {
@@ -31,6 +35,7 @@ type View struct {
 	file     File
 	log      *Log
 	newest   map[pager.PageID]PageCopy
+	pool     *pool.Pool // pages of this state, kept in RAM
 	numPages uint32
 	root     pager.PageID
 
@@ -48,6 +53,7 @@ func NewView(file File, log *Log) (*View, error) {
 		file:     file,
 		log:      log,
 		newest:   map[pager.PageID]PageCopy{},
+		pool:     pool.New(PoolPages),
 		numPages: file.NumPages(),
 		root:     file.Root(),
 		limit:    checkpointPages,
@@ -94,6 +100,9 @@ func (v *View) Commit(b *Basket) error {
 	copies, err := v.log.Commit(b)
 	if err != nil {
 		return err
+	}
+	for _, id := range b.Changed() {
+		v.pool.Drop(id) // the pool's copy is old now
 	}
 	v.add(copies, b.NumPages())
 	v.root = b.Root()
@@ -169,16 +178,28 @@ func (v *View) Close() error {
 	return errors.Join(v.Checkpoint(), v.log.Close())
 }
 
-// ReadPage returns the newest committed copy of a page: from the log if there
-// is one, and from the database file otherwise.
+// ReadPage returns the newest committed copy of a page: from the buffer pool
+// if it is there, else from the log if that has a copy, and else from the
+// database file. A page read from a file is kept in the pool.
 //
 // A damaged copy in the log is an error. The file may still have an older
 // version of the page, but that would be a wrong answer.
 func (v *View) ReadPage(id pager.PageID) ([]byte, error) {
-	if c, ok := v.newest[id]; ok && id != pager.HeaderPage {
-		return v.log.ReadPage(c)
+	if data, ok := v.pool.Get(id); ok {
+		return data, nil
 	}
-	return v.file.ReadPage(id)
+	var data []byte
+	var err error
+	if c, ok := v.newest[id]; ok && id != pager.HeaderPage {
+		data, err = v.log.ReadPage(c)
+	} else {
+		data, err = v.file.ReadPage(id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	v.pool.Put(id, data)
+	return data, nil
 }
 
 // UsableSize returns how many bytes of each page can be used.
