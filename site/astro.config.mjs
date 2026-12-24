@@ -18,6 +18,7 @@ export default defineConfig({
       // The menu is built from the folders, so a new note needs no change here.
       sidebar: [
         { label: 'Start here', link: '/' },
+        { label: 'Demos: every brick, step by step', link: '/demos/' },
         { label: 'Bricks', items: [{ autogenerate: { directory: 'bricks' } }] },
         { label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
       ],
